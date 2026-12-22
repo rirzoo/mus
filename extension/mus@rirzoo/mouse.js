@@ -323,7 +323,12 @@ export class Mouse {
 
     _timer(name, ms, fn) {
         this._clearTimer(name);
-        const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, fn);
+        const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
+            const again = fn();
+            if (!again)
+                this._timers.delete(id);
+            return again;
+        });
         this._timers.add(id);
         this[`_${name}Id`] = id;
     }

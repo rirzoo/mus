@@ -34,7 +34,9 @@ export function send(req, onEvent, onEnd, onError) {
                 return;
             }
             try {
-                onEvent(JSON.parse(line));
+                const ev = JSON.parse(line);
+                if (ev && typeof ev === 'object')
+                    onEvent(ev);
             } catch (e) {
                 logError(e, 'mus');
             }
@@ -43,6 +45,12 @@ export function send(req, onEvent, onEnd, onError) {
         next();
     });
     return run;
+}
+
+// let go of a request: nothing more arrives from it
+export function drop(run) {
+    run.cancellable.cancel();
+    run.conn?.close_async(GLib.PRIORITY_DEFAULT, null, null);
 }
 
 export function write(run, obj) {
