@@ -15,7 +15,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import TypedDict
 
-from . import config, context, journal, memory, models, runner, skills
+from . import config, context, journal, memory, models, places, runner, skills
 
 DB = Path.home() / ".local/share/mus/chats.db"
 MAX_STEPS = 40  # model calls in one turn
@@ -159,7 +159,7 @@ def chat(cid):
         events = json.loads(events)
         if events and events[-1]["t"] in ENDS:
             text = "".join(e["v"] for e in events if e["t"] == "text").rstrip()
-            last = {"stopped": "(stopped)", "done": events[-1].get("v")}.get(events[-1]["t"])
+            last = {"stopped": "(stopped)", "done": events[-1].get("v"), "ask": events[-1].get("v")}.get(events[-1]["t"])
             out.append({"role": "mus", "text": "\n".join(filter(None, (text, last))),
                         "events": [e for e in events if e["t"] in ("plan", "run", "receipt", "ask", "note", "error")]})
     return {"id": cid, "title": row[0], "state": row[1], "messages": out}
@@ -340,6 +340,8 @@ class State(TypedDict, total=False):
     run: str          # journal run id
     reasons: list
     mail: dict
+    files: list       # what the script would delete
+    sure: bool        # whether files is all of it
     approval: str
     approved: bool
     rc: int
@@ -448,15 +450,40 @@ def _think(s, runtime):
     return {**up, "answer": raw}
 
 
+def _settled(turn):
+    """Paths that are already clear in this chat: the user's notes, and files Mus changed or offered before."""
+    with _db() as con:
+        rows = con.execute("SELECT events FROM turns WHERE chat = ?", (turn.chat,)).fetchall()
+    items = [i for (events,) in rows for e in json.loads(events) if e["t"] == "receipt" for i in e["items"]]
+    try:
+        notes = context.NOTES.read_text(errors="replace")
+    except OSError:
+        notes = ""
+    return "\n".join([notes, *(i[k] for i in items for k in ("src", "dst") if i[k])])
+
+
 def _risk(s, runtime):
-    script = s["todo"][0]["script"]
+    turn, script = runtime.context, s["todo"][0]["script"]
+    told = "\n".join(m["text"] for m in s["log"] if m["role"] == "user")
+    if found := places.check(script, turn.prompt, _settled(turn), told):
+        log = s["log"] + ([_user(found["tell"])] if "tell" in found else
+                          [_user("(The script was not run: more than one place fits, so the user was asked.)"),
+                           {"role": "assistant", "text": found["ask"]}])
+        save_log(turn.id, log)
+        up = {"log": log, "todo": [], "next": "think"}
+        if "ask" in found:
+            return {**up, "end": {"t": "ask", "v": found["ask"], "options": found["options"]}}
+        return {**up, "nudges": s["nudges"] + 1} if s["nudges"] < MAX_NUDGES else {
+            **up, **_end("gaveup", "the model kept answering without a usable step")}
     reasons = list(runner.risks(script, skills.gates()))
     if reasons and (not s["interactive"] or script in s["declined"]):
         return _declined(s, runtime.context)
     up = {"reasons": reasons, "approved": False, "run": journal.begin(runtime.context.chat),
           "next": "approve" if reasons else "run"}
     if reasons:
-        up.update(approval=uuid.uuid4().hex, mail=skills.mail_preview(script))
+        files, sure = places.doomed(script)
+        up.update(approval=uuid.uuid4().hex, mail=skills.mail_preview(script), files=files,
+                  sure=bool(sure and files) or "deletes files" not in " ".join(reasons))
     return up
 
 
@@ -465,7 +492,7 @@ def _approve(s, runtime):
     script = s["todo"][0]["script"]
     # nothing before this line may have an effect: the node starts over when the answer comes
     answer = interrupt({"t": "approve", "approval": s["approval"], "cmd": script, "reasons": s["reasons"],
-                        "mail": s["mail"]})
+                        "mail": s["mail"], "files": s.get("files", []), "sure": s.get("sure", True)})
     if answer == {"approval": s["approval"], "approve": True}:
         return {"approved": True, "next": "run"}
     return _declined(s, runtime.context)

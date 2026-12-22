@@ -461,6 +461,12 @@ export class Popup extends Mouse {
         said.x_align = Clutter.ActorAlign.END;
         this._turn = new Turn({
             copy: text => this._copy(text),
+            choose: path => {
+                if (this._run)
+                    return;
+                this._entry.text = path;
+                this._submit(false);
+            },
             undo: (run, cb) => this._request({op: 'undo', run}, ev => {
                 const ok = ev.t === 'undone' && ev.ok === true;
                 cb(ok, plain(ev.v) || (ok ? 'Undone' : 'That could not be undone'));
@@ -828,6 +834,11 @@ export class Popup extends Mouse {
         this._approveTitle.text = rows ? 'Send this mail?' : 'Run this command?';
         for (const why of list(ev.reasons).map(plain).filter(r => r))
             this._approveBox.add_child(label('mus-approve-why', why));
+        const files = list(ev.files).map(plain).filter(f => f);
+        if (files.length)
+            this._approveBox.add_child(label('mus-approve-files', `Deletes:\n${files.join('\n')}`));
+        if (ev.sure === false)
+            this._approveBox.add_child(label('mus-approve-why', 'Mus can\'t tell exactly which files this deletes'));
         for (const [name, values] of rows ?? []) {
             if (name && values.length) {
                 const row = new St.BoxLayout({style_class: 'mus-mail-row'});
@@ -972,6 +983,8 @@ export class Popup extends Mouse {
                 if (!ev || typeof ev !== 'object')
                     continue;
                 if (ev.t === 'note' && (i < all.length - 1 || this._saved.has(plain(ev.line))))
+                    continue;
+                if (ev.t === 'ask' && i < all.length - 1)  // already answered: the text has the list
                     continue;
                 this._turn.add(ev);
                 if (ev.t === 'error')

@@ -105,6 +105,10 @@ def tty_approve(ev):
             if v := mail.get(k):
                 err(f"  {k}: {', '.join(map(str, v)) if isinstance(v, list) else v}")
         err(f"\n{mail.get('body', '')}\n")
+    for path in ev.get("files") or []:
+        err(f"  deletes {plain(path)}", "33")
+    if ev.get("sure") is False:
+        err("  Mus can't tell exactly which files this deletes", "33")
     err(ev["cmd"])
     try:
         return input("run it? [y/N] ").strip().lower() in ("y", "yes")

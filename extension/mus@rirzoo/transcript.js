@@ -113,7 +113,7 @@ export function summarize(items, problems, undoable) {
     });
 }
 
-// Mus's side of one exchange. `act` is what its buttons do: undo(run, cb), save(line, cb), copy(text).
+// Mus's side of one exchange. `act` is what its buttons do: undo(run, cb), save(line, cb), copy(text), choose(path).
 export class Turn {
     constructor(act) {
         this._act = act;
@@ -159,7 +159,7 @@ export class Turn {
         else if (ev.t === 'note' && plain(ev.line).trim())
             this._note(plain(ev.line));
         else if (ev.t === 'ask')
-            this.setText(this.text.includes(plain(ev.v)) ? this.text : `${this.text.trim()}\n\n${plain(ev.v)}`);
+            this._ask(ev);
     }
 
     // the turn is over: anything still without a receipt has to say so
@@ -278,6 +278,30 @@ export class Turn {
         card.add_child(bar);
         card.add_child(cmds);
         this._put(this._cards, card);
+    }
+
+    // several places fit: one button each, with the full path
+    _ask(ev) {
+        const says = plain(ev.v), options = list(ev.options).map(plain).filter(o => o);
+        if (!options.length || !this._act.choose) {
+            this.setText(this.text.includes(says) ? this.text : `${this.text.trim()}\n\n${says}`);
+            return;
+        }
+        this.setText(says.split('\n')[0]);
+        const box = column('mus-choices');
+        for (const o of options) {
+            const b = button('mus-btn mus-choice', '', () => {
+                box.get_children().forEach(c => (c.reactive = c.can_focus = false));
+                b.add_style_class_name('mus-chosen');
+                this._act.choose(o);
+            });
+            b.child = label('', o);
+            b.accessible_name = o;
+            b.x_expand = true;
+            b.x_align = Clutter.ActorAlign.FILL;
+            box.add_child(b);
+        }
+        this._put(this._tail, box);
     }
 
     // looking things up changes nothing: one quiet link covers all of those commands

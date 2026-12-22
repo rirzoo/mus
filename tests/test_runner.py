@@ -100,9 +100,12 @@ def test_names():
     assert rc == 0 and left(d) == sorted("to/" + n for n in odd) and len(r["items"]) == 8, out
     assert all(i["text"].isprintable() for i in r["items"])
     undo()
-    d, rc, out, r, undo = go("mkdir to; mv -- -dash.jpg to; cp ./to/-dash.jpg .; rm -f x", ["-dash.jpg"], True)
+    d, rc, out, r, undo = go("mkdir to; mv -- -dash.jpg to; cp ./to/-dash.jpg .", ["-dash.jpg"], True)
     assert rc == 0 and left(d) == ["-dash.jpg", "to/-dash.jpg"], out
     undo()
+    # -f doesn't hide that a file wasn't there: the path was most likely a guess
+    d, rc, out, r, _ = go("rm -f x a; true", ["a"], True)
+    assert left(d) == [] and "x doesn't exist" in r["problems"][0], (out, r)
     # a name that isn't valid UTF-8
     d, rc, out, r, undo = go("mkdir to; mv a* to/")
     os.close(os.open(os.fsencode(d) + b"/a\xff.jpg", os.O_CREAT))

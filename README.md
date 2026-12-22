@@ -4,7 +4,7 @@
 
 Mus is a small mouse that pops out from a random edge of your GNOME screen and helps with the computer. Ask it "what's the shortcut to open the browser?", tell it to "move file1.jpg and file2.jpg from Downloads to tools", or give it a job with several steps. It runs the commands, checks on disk that they did what they should, and lists every file it changed with full paths. If you don't like the result, press Undo or tell it what to do differently.
 
-Mus asks before anything risky, such as root commands, permanent deletes, overwriting a file or sending mail. If your prompt could mean more than one thing, it takes the reading that's easy to undo and says so, or asks one short question when a wrong guess would cost you.
+Mus asks before anything risky, such as root commands, permanent deletes, overwriting a file or sending mail. For a delete, it lists the exact files. If you name a file or folder that exists in more than one place, it shows you the full paths and you pick one. If your prompt is unclear in some other way, it takes the reading that's easy to undo and says so, or asks one short question when a wrong guess would cost you.
 
 There are three parts:
 

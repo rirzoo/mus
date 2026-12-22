@@ -295,9 +295,7 @@ class Shim:
             try:
                 src = self.full(p, source=True)
                 if not os.path.lexists(src):
-                    if "f" not in opts:
-                        raise OSError(f"{src} doesn't exist")
-                    continue
+                    raise OSError(f"{src} doesn't exist")  # with -f too: most likely a wrong guess
                 folder = os.path.isdir(src) and not os.path.islink(src)
                 if folder and not opts.keys() & set("rR") and not ("d" in opts and not os.listdir(src)):
                     raise OSError(f"{src} is a folder; add -r")
@@ -423,9 +421,7 @@ class Shim:
                     raise OSError(f"use a plain path instead of {p}")
                 src = self.full(p, source=True)
                 if not os.path.lexists(src):
-                    if "f" not in opts:
-                        raise OSError(f"{src} doesn't exist")
-                    continue
+                    raise OSError(f"{src} doesn't exist")  # with -f too: most likely a wrong guess
                 places = trash_folders(src)
                 before = journal.state(src)
                 old = {f for top, _ in places for f in names(top)}

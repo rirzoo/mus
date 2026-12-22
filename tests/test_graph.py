@@ -2,6 +2,7 @@
 import os
 import sqlite3
 import stat
+from pathlib import Path
 
 from helpers import RECEIPT, ask, graph, kinds, memory, model, models, moved, notes, shown, waits
 
@@ -65,6 +66,32 @@ def test_nothing_happened():
     ev = ask()
     assert "Moved them all" not in str(ev) and "nothing was moved" in m.heard(), ev
     assert ev[-1] == {"t": "done"} and m.tiers == ["fast", "fast"]
+
+
+def test_which_one():
+    # a name that fits two places: the user picks, nothing runs before that, and the pick settles it
+    home = Path.home()
+    for d in ("Downloads", "Documents"):
+        (home / d).mkdir(exist_ok=True)
+        (home / d / "zz.txt").write_text("x")
+    script = "rm ~/Downloads/zz.txt  # sudo"
+    gone = {"items": [{"op": "delete", "text": "Deleted zz.txt", "src": "/h/zz.txt", "dst": None, "undoable": True}],
+            "undoable": True, "problems": []}
+    RECEIPT[script] = RECEIPT["rm ~/Documents/zz.txt  # sudo"] = gone
+    model(f"<run>{script}</run><done>Deleted</done>")
+    ev = ask("delete zz.txt", answers=[True])
+    assert ev[-1]["t"] == "ask" and ev[-1]["options"] == ["~/Documents/zz.txt", "~/Downloads/zz.txt"], ev
+    assert "approve" not in kinds(ev) and "run" not in kinds(ev)
+    model(f"<run>{script}</run><done>Deleted</done>")
+    ev = ask("~/Downloads/zz.txt", answers=[True])
+    asked = next(e for e in ev if e["t"] == "approve")
+    assert asked["files"] == ["~/Downloads/zz.txt"] and asked["sure"] is True and kinds(ev).count("approve") == 1
+    assert ev[-1] == {"t": "done", "v": "Deleted"}
+    # one place, but the script guessed another: the model is told, and the user is asked once
+    (home / "Downloads/zz.txt").unlink(missing_ok=True)
+    m = model("<run>rm -f ~/zz.txt  # sudo</run><done>Deleted</done>", "<run>rm ~/Documents/zz.txt  # sudo</run><done>Deleted</done>")
+    ev = ask("delete zz.txt", answers=[True])
+    assert kinds(ev).count("approve") == 1 and "~/Documents/zz.txt does" in m.heard() and ev[-1]["t"] == "done", ev
 
 
 def test_approval():

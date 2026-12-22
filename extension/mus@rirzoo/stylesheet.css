@@ -133,3 +133,10 @@
 .mus-icon { width: 24px; height: 24px; border-radius: 12px; color: rgba(238, 241, 244, 0.6); }
 .mus-icon StIcon { icon-size: 13px; }
 .mus-icon:hover, .mus-icon:focus { background-color: rgba(31, 37, 43, 0.25); color: #eef1f4; }
+
+.mus-choices { spacing: 6px; }
+.mus-choice { background-color: #d5dae0; color: #1f252b; padding: 7px 10px; }
+.mus-choice:hover { background-color: #c3cad2; }
+.mus-choice:focus { box-shadow: 0 0 0 2px #20262b; }
+.mus-chosen { background-color: #e8a3a8; color: #1f252b; }
+.mus-approve-files { font-weight: bold; }
