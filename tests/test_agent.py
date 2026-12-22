@@ -111,6 +111,9 @@ def test_prompt():
     for tier, name in (("fast", "quick"), ("strong", "clever")):
         text = graph._system(tier)
         assert name in text and "{model}" not in text and text.endswith("(snapshot)")
+    # every block the loop understands is explained to the model
+    for tag in graph.TAGS.split("|"):
+        assert f"<{tag}" in graph.SYSTEM, tag
 
 
 if __name__ == "__main__":
