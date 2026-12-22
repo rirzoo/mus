@@ -91,7 +91,7 @@ These are the popup keys:
 | `Ctrl+D` | Show the details of an error |
 | Click the answer | Copy the first `code` part, or the whole answer if there isn't one |
 
-If you close the popup while an errand is still running, the result arrives as a notification.
+The popup stays open until you close it with `Esc`, `Super+M` or the × button. Click anywhere else and your keyboard and mouse go back to the desktop while Mus stays on screen; click Mus to type in it again. If you close the popup while an errand is still running, the result arrives as a notification.
 
 Hints that only apply to you go in `~/.config/mus/notes.md`, which lives outside the repo. Write one per line, for example `"tools" means ~/code/tools` or `install packages with sudo dnf install -y`. Mus adds the file to its snapshot and rebuilds the snapshot after you edit it.
 

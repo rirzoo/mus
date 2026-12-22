@@ -64,3 +64,6 @@
 .mus-allow:hover { background-color: #f1bcc0; }
 .mus-deny { color: #eef1f4; border: 1px solid #626e7c; }
 .mus-deny:hover { background-color: #4b545f; }
+
+.mus-close { width: 24px; height: 24px; border-radius: 12px; color: rgba(238, 241, 244, 0.7); font-size: 13pt; }
+.mus-close:hover, .mus-close:focus { background-color: rgba(31, 37, 43, 0.25); color: #eef1f4; }
