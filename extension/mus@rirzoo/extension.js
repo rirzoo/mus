@@ -19,7 +19,6 @@ const W_SQUARE = 316; // corners: compact
 const TAIL = 44;      // tail box width
 const EAR = 46;
 const PAD = 10;       // gap to the screen edge
-const AUTO_HIDE_MS = 2500;
 const SHOW_MS = 1200;  // a reason face stays at least this long, so a quick retry is still seen
 const DOWN = 'Mus isn\'t running. Start it with: systemctl --user start mus';
 const OFFLINE = 'You\'re offline. Remembered answers still work.';
@@ -129,11 +128,13 @@ class Mouse {
 
         for (const w of [this._mug, this._entry, this._status, this._approve, this._scroll])
             this._face.add_child(w);
-        for (const w of [this._tail, ...this._ears, this._face])
+        this._close = new St.Button({style_class: 'mus-close', label: '×', accessible_name: 'Close Mus', y: 30});
+        this._close.connect('clicked', () => this.hide());
+        for (const w of [this._tail, ...this._ears, this._face, this._close])
             this.actor.add_child(w);
 
         this.actor.connect('key-press-event', (a, ev) => this._onKey(ev));
-        this.actor.connect('button-press-event', (a, ev) => this._onClickOutside(ev));
+        this.actor.connect('captured-event', (a, ev) => this._onPress(ev));
         this._face.connect('notify::height', () => this._layoutTail());
         this.actor.connect('notify::height', () => this._clamp());
         this._client = new Gio.SocketClient();
@@ -165,28 +166,35 @@ class Mouse {
         this.actor.show();
         this._checkNet();
         this._scheduleBlink();
-        this._grab = Main.pushModal(this.actor, {actionMode: Shell.ActionMode.POPUP});
-        this._entry.grab_key_focus();
+        this._takeKeys();
         this.actor.ease({translation_x: 0, translation_y: 0, duration: 220, mode: Clutter.AnimationMode.EASE_OUT_BACK});
         this._send({warm: true}, () => {}, () => {});
     }
 
     hide() {
-        this._clearTimer('autohide');
         this._clearTimer('blink');
         this._clearTimer('blinkoff');
         this._clearTimer('relax');
         this._blinking = false;
-        if (this._grab) {
-            Main.popModal(this._grab);
-            this._grab = null;
-        }
+        this._releaseKeys();
         this._leaving = true;
         this.actor.ease({...this._offscreen(), duration: 150, mode: Clutter.AnimationMode.EASE_IN_QUAD,
             onStopped: () => {
                 this._leaving = false;
                 this.actor.hide();
             }});
+    }
+
+    // Only Esc, Super+M and × close Mus. A click elsewhere just hands the keyboard and mouse back to the desktop.
+    _takeKeys() {
+        this._grab ??= Main.pushModal(this.actor, {actionMode: Shell.ActionMode.POPUP});
+        this._entry.grab_key_focus();
+    }
+
+    _releaseKeys() {
+        if (this._grab)
+            Main.popModal(this._grab);
+        this._grab = null;
     }
 
     // pick a random edge, and let the aspect follow it: tall on the sides, wide on top/bottom, compact in corners
@@ -257,6 +265,7 @@ class Mouse {
         this._face.x = faceX;
         this._ears[0].set_position(faceX + 8, 0);
         this._ears[1].set_position(faceX + this._face.width - EAR - 8, 0);
+        this._close.x = faceX + this._face.width - 40;
         this._tail.x = tailLeft ? 0 : faceX + this._face.width - 14;
         this._tail.queue_repaint();
         this._layoutTail();
@@ -587,15 +596,19 @@ class Mouse {
         return Clutter.EVENT_PROPAGATE;
     }
 
-    _onClickOutside(ev) {
+    _onPress(ev) {
+        if (ev.type() !== Clutter.EventType.BUTTON_PRESS || this._leaving)
+            return Clutter.EVENT_PROPAGATE;
         const [ex, ey] = ev.get_coords();
         const [x, y] = this.actor.get_transformed_position();
         const [w, h] = this.actor.get_transformed_size();
-        if (ex < x || ey < y || ex > x + w || ey > y + h) {
-            this.hide();
-            return Clutter.EVENT_STOP;
+        if (ex >= x && ey >= y && ex <= x + w && ey <= y + h) {
+            if (!this._grab)
+                this._takeKeys();
+            return Clutter.EVENT_PROPAGATE;
         }
-        return Clutter.EVENT_PROPAGATE;
+        this._releaseKeys();
+        return Clutter.EVENT_STOP;
     }
 
     // --- talking to the daemon ----------------------------------------------
@@ -606,7 +619,6 @@ class Mouse {
             return;
         this._lastPrompt = prompt;
         this._cancel();
-        this._clearTimer('autohide');
         this._ran = false;
         this._details = '';
         this._setAnswer('');
@@ -686,8 +698,6 @@ class Mouse {
             this._setStatus(ev.cached ? 'Remembered. Ctrl+R asks again' : this._ran ? 'Done' : '');
             if (!this.actor.visible)
                 Main.notify('Mus', this._answer.trim() || 'Done');
-            else if (this._ran)
-                this._autoHide();
         } else if (ev.t === 'error') {
             run.finished = true;
             this._run = null;
@@ -737,15 +747,6 @@ class Mouse {
         this._wait();
         this._setStatus(ok ? 'Allowed for this errand' : 'Denied');
         this._write(this._run, {approve: ok});
-    }
-
-    _autoHide() {
-        this._timer('autohide', AUTO_HIDE_MS, () => {
-            if (this.actor.hover)
-                return GLib.SOURCE_CONTINUE;
-            this.hide();
-            return GLib.SOURCE_REMOVE;
-        });
     }
 
     // one JSON request out, JSON-line events back; never blocks the shell
@@ -834,8 +835,7 @@ class Mouse {
         for (const id of this._timers)
             GLib.source_remove(id);
         this._timers.clear();
-        if (this._grab)
-            Main.popModal(this._grab);
+        this._releaseKeys();
         this.actor.destroy();
     }
 }
