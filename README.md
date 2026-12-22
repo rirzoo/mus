@@ -100,7 +100,7 @@ Hints that only apply to you go in `~/.config/mus/notes.md`, which lives outside
 ## Development
 
 ```sh
-python3 test_mus.py                                    # offline: memory, approval gate, loop, short-circuit
+python3 tests/run.py                                    # offline: memory, approval gate, loop, short-circuit
 journalctl --user -u mus -f                            # daemon log
 journalctl --user -f /usr/bin/gnome-shell | grep -i mus  # extension errors
 ```

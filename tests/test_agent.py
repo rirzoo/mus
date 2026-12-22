@@ -1,26 +1,8 @@
-"""Offline checks for mus: memory matching, the approval gate, the <run> loop, § handling and key rotation."""
+"""Offline checks for the approval gate, the <run> loop, § handling and wait events."""
 import tempfile
 from pathlib import Path
-from types import SimpleNamespace as NS
 
-from mus import agent, context, memory, quota
-
-memory.DB = Path(tempfile.mkdtemp()) / "memory.db"
-quota.STATE = Path(tempfile.mkdtemp()) / "quota.json"
-context.get = lambda: "(snapshot)"
-
-
-def test_memory():
-    assert memory.key("What keyboard shortcut do I have to open the browser?") == "browser keyboard open shortcut"
-    assert memory.key("shortcut, open browser keyboard") == memory.key("What's the keyboard shortcut to open browsers")
-    memory.store("what keyboard shortcut do I have to open the browser?", "`Super+1`")
-    assert memory.lookup("keyboard shortcut to open the browser") == "`Super+1`"
-    assert memory.lookup("keyboard shortcut to open the browser quickly now") is None  # 4/6 overlap: too far
-    memory.store("volume up shortcut", "up")
-    assert memory.lookup("volume down shortcut") is None
-    assert memory.lookup("shortcut for volume up") == "up"
-    memory.forget()
-    assert memory.lookup("volume up shortcut") is None
+from helpers import Stub, agent, memory, quota_error, run, shown, waits
 
 
 def test_gate():
@@ -30,37 +12,6 @@ def test_gate():
     for s in ("mv -n ~/Downloads/a.jpg ~/projects/", "gio trash old.txt", "rmdir empty", "ls -l /", "dnf list cowsay",
               "chmod -R 755 ~/proj"):
         assert not agent.GATED.search(s), s
-
-
-class Stub:
-    """Fake genai client: each turn is a list of text chunks (one stream chunk each) or an exception to raise."""
-
-    def __init__(self, turns, finish=None):
-        self.turns, self.calls, self.finish, self.keys = list(turns), 0, finish, []
-        self.models = self
-
-    def generate_content_stream(self, model, contents, config):
-        turn = self.turns[self.calls]
-        self.calls += 1
-        if isinstance(turn, Exception):
-            raise turn
-        parts = [NS(text=c, thought=None) for c in turn]
-        finish = self.finish or "STOP"
-        return [NS(candidates=[NS(content=NS(parts=[p]), finish_reason=finish if p is parts[-1] else None)])
-                for p in parts]
-
-
-def run(turns, prompt="q", approve=lambda s: False, finish=None, keys=("k1",)):
-    stub = Stub(turns, finish)
-    agent.api_keys = lambda: list(keys)
-    agent.client = lambda key=None: stub.keys.append(key) or stub
-    events = []
-    agent.ask(prompt, events.append, approve, fresh=True)
-    return stub, events
-
-
-def shown(ev):
-    return "".join(e["v"] for e in ev if e["t"] == "text")
 
 
 def test_loop():
@@ -90,32 +41,6 @@ def test_loop():
     # a safety block ends the prompt with an error instead of looping
     stub, ev = run([["no"]], finish="SAFETY")
     assert stub.calls == 1 and ev[-1]["t"] == "error"
-
-
-def quota_error(kind, value, delay="30s"):
-    from google.genai import errors
-    return errors.ClientError(429, {"error": {"code": 429, "message": "quota", "status": "RESOURCE_EXHAUSTED", "details": [
-        {"@type": "type.googleapis.com/google.rpc.QuotaFailure",
-         "violations": [{"quotaId": f"GenerateRequests{kind}PerProjectPerModel-FreeTier", "quotaValue": str(value)}]},
-        {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": delay}]}})
-
-
-def test_quota():
-    quota.STATE = Path(tempfile.mkdtemp()) / "quota.json"
-    quota.GUESS = {"minute": 2, "day": 100}
-    # preemptive: the first key until its minute budget is used, then the next
-    assert [quota.take(["x", "y"]) for _ in range(3)] == ["x", "x", "y"]
-    # a 429 benches the key, the same turn moves on to the next key, and the real daily limit is learned
-    stub, ev = run([quota_error("PerDay", 20), ["hi"]], keys=("k1", "k2"))
-    assert stub.keys == ["k1", "k2"] and ev[-1] == {"t": "done"}
-    assert quota._load()["limits"]["day"] == 20 and quota.take(["k1", "k2"], record=False) == "k2"
-    # every key out of quota: one clear error
-    stub, ev = run([quota_error("PerMinute", 5), quota_error("PerMinute", 5)], keys=("a", "b"))
-    assert ev[-1]["t"] == "error" and "quota" in ev[-1]["v"]
-
-
-def waits(ev):
-    return [e["why"] for e in ev if e["t"] == "wait" and e["why"] != "work"]
 
 
 def test_wait():

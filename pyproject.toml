@@ -8,13 +8,19 @@ version = "0.1.0"
 description = "One-prompt errand mouse for the GNOME desktop: a popup plus a CLI, backed by Gemini"
 license = "MIT"
 requires-python = ">=3.11"
-dependencies = ["google-genai>=2,<3"]
+dependencies = [
+    "langgraph>=1.3,<2",
+    "langgraph-checkpoint-sqlite>=3.2,<4",
+    "langchain-google-genai>=4.6,<5",
+    "langchain-openai>=1.8,<2",
+    "langchain-anthropic>=1.9,<2",
+]
 
 [project.scripts]
 mus = "mus.cli:main"
 
 [tool.setuptools]
-packages = ["mus"]
+packages = ["mus", "mus.shims", "mus.skills_bundled"]
 
 [tool.setuptools.package-data]
-mus = ["system.md", "about.md", "askpass.sh"]
+mus = ["system.md", "about.md", "askpass.sh", "shims/*", "skills_bundled/*/SKILL.md"]
