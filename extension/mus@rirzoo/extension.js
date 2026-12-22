@@ -13,7 +13,7 @@ import {Popup} from './chat.js';
 
 export default class MusExtension extends Extension {
     enable() {
-        this._mouse = new Popup();
+        this._mouse = new Popup(() => this.openPreferences());
         Main.layoutManager.addTopChrome(this._mouse.actor);
 
         this._button = new PanelMenu.Button(0.0, 'Mus', true);
@@ -35,10 +35,7 @@ export default class MusExtension extends Extension {
         Main.wm.removeKeybinding('mus-toggle');
         this._button?.destroy();
         this._button = null;
-        if (this._mouse) {
-            Main.layoutManager.removeChrome(this._mouse.actor);
-            this._mouse.destroy();
-        }
+        this._mouse?.destroy();  // the layout manager lets go of a destroyed actor by itself
         this._mouse = null;
     }
 }

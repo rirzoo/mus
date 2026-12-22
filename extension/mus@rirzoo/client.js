@@ -53,7 +53,7 @@ export function drop(run) {
     run.conn?.close_async(GLib.PRIORITY_DEFAULT, null, null);
 }
 
-export function write(run, obj) {
+function write(run, obj) {
     const bytes = new GLib.Bytes(new TextEncoder().encode(`${JSON.stringify(obj)}\n`));
     run.conn.get_output_stream().write_bytes_async(bytes, GLib.PRIORITY_DEFAULT, run.cancellable, (s, r) => {
         try {
