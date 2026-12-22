@@ -1,18 +1,23 @@
-"""mus command line: one-shot prompts, the daemon the popup talks to, setup and memory."""
+"""mus command line: prompts, chats and undo, the daemon the popup talks to, setup and memory."""
 import argparse
 import getpass
 import json
 import os
+import re
+import select
 import shutil
+import signal
 import socket
 import socketserver
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
-from . import agent, context, memory
+from . import agent, config, context, graph, memory
 
+MAX_REQUEST = 1 << 20
 SOCK = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "mus.sock"
 EXT_UUID = "mus@rirzoo"
 EXT_SRC = Path(__file__).resolve().parent.parent / "extension" / EXT_UUID
@@ -22,102 +27,174 @@ UNIT = Path.home() / ".config/systemd/user/mus.service"
 # --- daemon ------------------------------------------------------------------
 
 class Handler(socketserver.StreamRequestHandler):
+    timeout = 30  # a client that stops reading loses its connection; its run goes on and can be watched again
+
     def handle(self):
         try:
-            req = json.loads(self.rfile.readline() or b"{}")
-        except ValueError:
+            line = self.rfile.readline(MAX_REQUEST + 1)
+            if len(line) > MAX_REQUEST:
+                raise ValueError
+            req = json.loads(line)
+        except (ValueError, RecursionError):
+            req = None  # answered with an error event
+        except OSError:
             return
-        if req.get("warm"):
-            return agent.warm()
-        lock = threading.Lock()
-
-        def emit(ev):
-            with lock:
-                self.wfile.write(json.dumps(ev).encode() + b"\n")
-
-        def approve(script):
-            if not req.get("interactive"):
-                return False
-            emit({"t": "approve", "cmd": script})
-            try:
-                return bool(json.loads(self.rfile.readline()).get("approve"))
-            except ValueError:  # client went away: treat as no
-                return False
-
+        gone = select.poll()
+        gone.register(self.connection, 0)  # reports only a hang-up, not a client that is done writing
         try:
-            agent.ask(req.get("prompt", ""), emit, approve, req.get("fresh", False))
-        except (BrokenPipeError, ConnectionResetError):
+            for ev in agent.handle(req):
+                if ev is not None:
+                    self.wfile.write(json.dumps(ev).encode() + b"\n")
+                elif gone.poll(0):
+                    return
+        except OSError:  # the client went away
             pass
-        except Exception as e:  # keep the daemon alive and tell the popup why
-            try:
-                emit({"t": "error", "why": "crash", "v": f"{type(e).__name__}: {e}"})
-            except OSError:
-                pass
 
 
 def cmd_serve(a):
-    context.get()
-    try:
-        agent.client()  # import the SDK and open the client before the first prompt arrives
-    except agent.NoKey:
-        print("mus: no API key yet; serving remembered answers only", file=sys.stderr)
+    graph.recover()
     SOCK.unlink(missing_ok=True)
     socketserver.ThreadingUnixStreamServer.daemon_threads = True
-    with socketserver.ThreadingUnixStreamServer(str(SOCK), Handler) as srv:
-        os.chmod(SOCK, 0o600)
-        print(f"mus: listening on {SOCK}", file=sys.stderr)
-        srv.serve_forever()
-
-
-# --- one-shot prompt -----------------------------------------------------------
-
-def tty_approve(script):
-    if not sys.stdin.isatty():
-        return False
-    print(f"\n\033[33mmus wants to run (root or irreversible):\033[0m\n{script}", file=sys.stderr)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:
-        return input("allow for this prompt? [y/N] ").strip().lower() in ("y", "yes")
+        with socketserver.ThreadingUnixStreamServer(str(SOCK), Handler) as srv:
+            os.chmod(SOCK, 0o600)
+            print(f"mus: listening on {SOCK}", file=sys.stderr)
+            # remembered answers work while the model libraries (about 2 s) are still loading
+            threading.Thread(target=agent.preload, daemon=True).start()
+            srv.serve_forever()
+    finally:
+        agent.shutdown()
+
+
+# --- client --------------------------------------------------------------------
+
+def request(req):
+    """Send one request to the daemon and yield its events; without a daemon, do the work in this process."""
+    try:
+        s = socket.socket(socket.AF_UNIX)
+        s.connect(str(SOCK))
+    except OSError:
+        s.close()
+        yield from (ev for ev in agent.handle(req) if ev is not None)
+        return
+    with s, s.makefile("rb") as r:
+        s.sendall(json.dumps(req).encode() + b"\n")
+        for line in r:
+            yield json.loads(line)
+
+
+def plain(text):
+    """Safe to print: file names, scripts and mail can carry escape codes that would hide or fake what is on screen."""
+    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]", lambda m: f"\\x{ord(m[0]):02x}",
+                  str(text))
+
+
+def err(text, color=""):
+    text = plain(text)
+    print(f"\033[{color}m{text}\033[0m" if color else text, file=sys.stderr, flush=True)
+
+
+def tty_approve(ev):
+    err("\nMus wants to run this script:", "33")
+    for reason in ev["reasons"]:
+        err(f"  - {reason}", "33")
+    if mail := ev.get("mail"):
+        for k in ("account", "to", "cc", "bcc", "subject", "files"):
+            if v := mail.get(k):
+                err(f"  {k}: {', '.join(map(str, v)) if isinstance(v, list) else v}")
+        err(f"\n{mail.get('body', '')}\n")
+    err(ev["cmd"])
+    try:
+        return input("run it? [y/N] ").strip().lower() in ("y", "yes")
     except EOFError:
         return False
 
 
+def show(ev):
+    kind = ev["t"]
+    if kind == "text":
+        print(plain(ev["v"]), end="", flush=True)
+    elif kind == "plan":
+        err("".join(f"\n  {i}. {step}" for i, step in enumerate(ev["steps"], 1)), "2")
+    elif kind == "run":
+        lines = ev["cmd"].strip().splitlines() or [""]
+        err(f"$ {ev.get('why') or lines[0]}" + (f"  ({len(lines)} lines)" if len(lines) > 1 else ""), "2")
+    elif kind == "receipt":
+        for item in ev["items"]:
+            err(f"  {item['text']}" + ("" if item.get("undoable") else "  (can't be undone)"))
+        for problem in ev["problems"]:
+            err(f"  ! {problem}", "31")
+        if ev["undoable"]:
+            err(f"  undo: mus undo {ev['run']}", "2")
+    elif kind == "wait" and ev.get("v"):  # why it's slow: network, model, quota or a retry
+        err(f"… {ev['v']}", "2")
+    elif kind == "note":
+        err(f"  worth remembering? add to {context.NOTES}: {ev['line']}", "2")
+    elif kind == "done":
+        print(("⚡ " if ev.get("cached") else "") + plain(ev["v"]) if ev.get("v") else "")
+    elif kind == "ask":
+        print(f"\n{plain(ev['v'])}")
+        err('  answer with: mus -c "..."', "2")
+    elif kind == "stopped":
+        err("\nmus: stopped")
+    elif kind == "error":
+        err(f"\nmus: {ev['v']}")
+
+
 def cmd_ask(a):
-    prompt = " ".join(a.prompt)
-    failed = False
+    tty = sys.stdin.isatty()
+    chat, failed, receipts = None, False, set()
+    if a.cont:
+        latest = next(request({"op": "chats", "limit": 1}))
+        if not latest.get("v"):
+            sys.exit("mus: no chat to continue")
+        chat = latest["v"][0]["id"]
+    events = request({"op": "ask", "prompt": " ".join(a.prompt), "chat": chat, "fresh": a.fresh, "interactive": tty})
+    while True:
+        try:
+            for ev in events:
+                if ev["t"] == "chat":
+                    chat = ev["id"]
+                if ev["t"] == "receipt":
+                    if ev["run"] in receipts:  # watching after Ctrl+C replays the ones already printed
+                        continue
+                    receipts.add(ev["run"])
+                failed |= ev["t"] in ("error", "stopped")
+                print(json.dumps(ev), flush=True) if a.json else show(ev)
+                if ev["t"] == "approve":
+                    yes = tty_approve(ev)
+                    for got in request({"op": "answer", "chat": chat, "approval": ev["approval"], "approve": yes}):
+                        if got["t"] == "error":
+                            show(got)
+            return int(failed)
+        except KeyboardInterrupt:  # stop the run, then stay for its receipt; the broken stream is picked up with watch
+            if chat is None or failed:
+                raise
+            failed = True
+            list(request({"op": "stop", "chat": chat}))
+            events = (ev for ev in request({"op": "watch", "chat": chat})
+                      if ev["t"] in ("receipt", "stopped", "error", "done"))
 
-    def show(ev):
-        nonlocal failed
-        failed |= ev["t"] == "error"
-        if a.json:
-            print(json.dumps(ev), flush=True)
-        elif ev["t"] == "text":
-            print(ev["v"], end="", flush=True)
-        elif ev["t"] == "run":
-            lines = ev["cmd"].strip().splitlines() or [""]
-            more = f"  (+{len(lines) - 1} lines)" if len(lines) > 1 else ""
-            print(f"\033[2m$ {lines[0]}{more}\033[0m", file=sys.stderr, flush=True)
-        elif ev["t"] == "wait" and ev.get("v"):  # why it's slow: network, model, quota or a retry
-            print(f"\033[2m… {ev['v']}\033[0m", file=sys.stderr, flush=True)
-        elif ev["t"] == "done":
-            print(("⚡ " if ev.get("cached") else "") + ev["v"] if ev.get("v") else "")
-        elif ev["t"] == "error":
-            print(f"\nmus: {ev['v']}", file=sys.stderr)
 
-    req = {"prompt": prompt, "fresh": a.fresh, "interactive": sys.stdin.isatty()}
-    try:
-        s = socket.socket(socket.AF_UNIX)
-        s.connect(str(SOCK))
-    except OSError:  # no daemon: run in-process (pays the SDK import)
-        agent.ask(prompt, show, tty_approve, a.fresh)
-        return int(failed)
-    with s, s.makefile("rb") as r, s.makefile("wb", buffering=0) as w:
-        w.write(json.dumps(req).encode() + b"\n")
-        for line in r:
-            ev = json.loads(line)
-            show(ev)
-            if ev["t"] == "approve":
-                w.write(json.dumps({"approve": tty_approve(ev["cmd"])}).encode() + b"\n")
-    return int(failed)
+def cmd_chats(a):
+    for c in next(request({"op": "chats"}))["v"]:
+        print(f"{time.strftime('%d %b %H:%M', time.localtime(c['updated']))}  {c['state']:8}  {plain(c['title'])}")
+
+
+def cmd_undo(a):
+    run = a.run
+    if run is None:
+        if not (row := graph.find_run()):
+            sys.exit("mus: nothing to undo")
+        run = row[0]
+    ev = next(request({"op": "undo", "run": run}))
+    print(plain(ev["v"]))
+    return int(not ev.get("ok"))
+
+
+def cmd_settings(a):
+    return subprocess.run(["gnome-extensions", "prefs", EXT_UUID]).returncode
 
 
 # --- housekeeping --------------------------------------------------------------
@@ -138,9 +215,9 @@ def cmd_memory(a):
         print(f"{rowid:4} {hits:3}x  {prompt[:50]:50}  {answer.splitlines()[0][:60]}")
 
 
-def store_secret(kind, label, value):
-    subprocess.run(["secret-tool", "store", "--label", label, "service", "mus", "key", kind], input=value, text=True,
-                   check=True)
+def has_sudo_password():
+    return subprocess.run(["secret-tool", "lookup", "service", "mus", "key", "sudo"], stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL).returncode == 0
 
 
 def run(*cmd):
@@ -149,30 +226,33 @@ def run(*cmd):
 
 
 def cmd_setup(a):
+    context.migrate()  # notes.md and prefs.md got new names
     if not shutil.which("secret-tool"):
         sys.exit("mus: secret-tool not found; install libsecret (Fedora) or libsecret-tools (Ubuntu)")
     print("1. Gemini API keys (https://aistudio.google.com/apikey); with several, Mus moves on before one runs out")
-    have = agent.api_keys()
+    have = config.keys("gemini")
     n = input(f"  {len(have)} stored. How many keys will you enter? (Enter keeps them) " if have
               else "  How many keys do you have? (Enter to skip) ").strip()
     if n.isdigit() and int(n) > 0:
         keys = [k for i in range(int(n)) if (k := getpass.getpass(f"  key {i + 1} of {n}: ").strip())]
         if keys:  # replaces the stored set, so include keys you already had
-            store_secret("api", "mus Gemini API keys", "\n".join(keys))
+            config.set_keys("gemini", keys)
             print(f"  stored {len(keys)} key(s)")
+    print("  For Anthropic, OpenAI, OpenRouter or a local model, run `mus settings` once the popup is installed.")
 
     print("2. sudo password for one-tap approvals")
-    if agent.secret("sudo"):
+    if has_sudo_password():
         print("  already set")
     elif pw := getpass.getpass("  sudo password (Enter to skip): "):
         ok = subprocess.run(["sudo", "-k", "-S", "-p", "", "true"], input=pw + "\n", text=True,
                             capture_output=True).returncode == 0
         if ok:
-            store_secret("sudo", "mus sudo password", pw)
+            subprocess.run(["secret-tool", "store", "--label", "mus sudo password", "service", "mus", "key", "sudo"],
+                           input=pw, text=True, check=True)
         else:
             print("  sudo rejected that password; skipped")
 
-    print("3. how Mus answers (Enter skips a question; edit ~/.config/mus/prefs.md any time)")
+    print("3. how Mus answers (Enter skips a question; edit ~/.config/mus/personality.md any time)")
     old = context.PREFS.read_text().strip() if context.PREFS.exists() else ""
     if not old or input("  " + old.replace("\n", "\n  ") + "\n  change these? [y/N] ").strip().lower() == "y":
         qs = (("Length", "short = 1-2 lines, normal, detailed = up to 6"), ("Tone", "plain, friendly, playful"),
@@ -211,18 +291,26 @@ def cmd_setup(a):
 
 def main():
     argv = sys.argv[1:]
-    p = argparse.ArgumentParser(prog="mus", description="one-prompt errands: mus \"move a.jpg from Downloads to tools\"")
-    if argv and argv[0] in ("serve", "setup", "refresh", "memory"):
+    p = argparse.ArgumentParser(prog="mus",
+                                description="desktop assistant: mus \"move a.jpg from Downloads to tools\"",
+                                epilog="also: mus chats, undo, settings, memory, refresh, setup, serve")
+    if argv and argv[0] in ("serve", "setup", "refresh", "memory", "chats", "undo", "settings"):
         sub = p.add_subparsers(dest="cmd", required=True)
         sub.add_parser("serve", help="run the daemon the popup talks to").set_defaults(fn=cmd_serve)
         sub.add_parser("setup", help="store keys, install the daemon and the popup").set_defaults(fn=cmd_setup)
         sub.add_parser("refresh", help="rebuild the machine snapshot").set_defaults(fn=cmd_refresh)
+        sub.add_parser("chats", help="list past chats, newest first").set_defaults(fn=cmd_chats)
+        sub.add_parser("settings", help="open the settings window").set_defaults(fn=cmd_settings)
+        u = sub.add_parser("undo", help="undo a run's file changes; the latest one by default")
+        u.add_argument("run", nargs="?", metavar="RUN")
+        u.set_defaults(fn=cmd_undo)
         m = sub.add_parser("memory", help="list remembered answers")
         m.add_argument("--forget", type=int, metavar="ID")
         m.add_argument("--clear", action="store_true")
         m.set_defaults(fn=cmd_memory)
     else:
         p.add_argument("prompt", nargs="+")
+        p.add_argument("-c", dest="cont", action="store_true", help="continue the latest chat")
         p.add_argument("--fresh", action="store_true", help="skip memory and ask again")
         p.add_argument("--json", action="store_true", help="print raw events, one JSON object per line")
         p.set_defaults(fn=cmd_ask)
