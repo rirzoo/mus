@@ -746,7 +746,7 @@ export class Popup extends Mouse {
         } else if (ev.t === 'done') {
             this._run = null;
             if (ev.v)
-                this._turn.setText(plain(ev.v));
+                this._turn.setText([this._answer.trimEnd(), plain(ev.v)].filter(s => s).join('\n'));
             this._turn.end();
             const trait = ev.cached ? 'bolt'
                 : this._ttftMs < 600 ? 'blush' : this._ttftMs > 1800 ? 'sweat' : 'none';

@@ -34,7 +34,7 @@ def test_restart():
         assert one({"op": "answer", "chat": chat, "approval": ok, "approve": True}) == {"t": "ok"}
         with s, s.makefile() as r:
             ev = [json.loads(x) for x in r]
-        assert kinds(ev) == ["approve", "run", "done"] and (HOME / "after").read_text() == "x\n"
+        assert kinds(ev) == ["approve", "run", "receipt", "done"] and (HOME / "after").read_text() == "x\n"
         assert one({"op": "answer", "chat": chat, "approval": ok, "approve": True})["why"] == "stale"
     finally:
         p.kill(), p.wait()

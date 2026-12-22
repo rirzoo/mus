@@ -11,7 +11,7 @@ def test_short_circuit():
     m = model(["Checking.\n<r", "un>\necho 42\n</run>\n<done>answer: {out}</done>"])
     ev = ask()
     assert len(m.calls) == 1 and m.tiers == ["fast"] and ev[-1] == {"t": "done", "v": "answer: 42"} and shown(ev) == "Checking.\n"
-    assert ev[0]["t"] == "chat" and kinds(ev) == ["run", "done"]
+    assert ev[0]["t"] == "chat" and kinds(ev) == ["run", "receipt", "done"]
     # a fenced script still runs, and two scripts run in order
     model("<run>\n```bash\necho 7\n```\n</run><done>{out}</done><run>echo 8</run><done>{out}</done>")
     assert ask()[-1] == {"t": "done", "v": "7\n8"}
@@ -56,6 +56,15 @@ def test_no_false_done():
     ev = ask()
     graph.journal.receipt = keep
     assert ev[-1]["v"].startswith("Note:") and "could not check" in str(ev)
+
+
+def test_nothing_happened():
+    # exits 0 but moved nothing: the "done" line stays hidden and the model answers from what is there
+    idle = "find . -name '*.nope' -exec mv -n {} pics/ \\;"
+    m = model(f"<run>{idle}</run><done>Moved them all</done>", "There are no such files.")
+    ev = ask()
+    assert "Moved them all" not in str(ev) and "nothing was moved" in m.heard(), ev
+    assert ev[-1] == {"t": "done"} and m.tiers == ["fast", "fast"]
 
 
 def test_approval():
@@ -115,7 +124,7 @@ def test_plan():
               "<run>echo b</run><done>b made</done>", "<run>echo c</run><done>All three made</done>")
     ev = ask()
     assert m.tiers == ["fast", "strong", "strong"]
-    assert kinds(ev) == ["plan", "step", "run", "step", "run", "step", "run", "done"]
+    assert kinds(ev) == ["plan", "step", "run", "receipt", "step", "run", "receipt", "step", "run", "receipt", "done"]
     assert next(e for e in ev if e["t"] == "plan")["steps"] == ["Make a", "Make b", "Make c"]
     assert [e["n"] for e in ev if e["t"] == "step"] == [0, 1, 2] and [e["why"] for e in ev if e["t"] == "run"][1] == "Make b"
     assert ev[-1] == {"t": "done", "v": "All three made"} and "a made" not in shown(ev)

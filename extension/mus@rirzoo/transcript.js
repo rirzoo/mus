@@ -239,7 +239,10 @@ export class Turn {
         const buttons = [];
         if (ev.undoable === true && ev.run)
             buttons.push(this._undoButton(ev.run, rows));
-        else if (lines.length)
+        else if (plain(ev.undone)) {  // an old chat: this was undone back then
+            rows.forEach(r => r.add_style_class_name('mus-undone'));
+            rows.push(label('mus-strong', plain(ev.undone)));
+        } else if (lines.length)
             rows.push(label('mus-dim', 'Can\'t be undone'));
         this._card(rows, buttons, cmd);
     }

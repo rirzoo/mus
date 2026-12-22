@@ -160,6 +160,24 @@ def test_many_writers():
     assert len(journal.receipt("shared")["items"]) == 160
 
 
+def test_prune():
+    import time
+    home = Path(tempfile.mkdtemp())
+    (home / "kept").write_text("x")
+    run = journal.begin("p")
+    slot = journal.slot(run)
+    Path(slot).write_text("secret")
+    act = journal.add(run, "delete", str(home / "gone"), None, slot, journal.state(slot))
+    journal.finish(act)
+    journal.prune()
+    assert Path(slot).exists() and journal.receipt(run)["undoable"]  # still fresh
+    journal._sql("UPDATE runs SET at = ? WHERE id = ?", (time.time() - 8 * 86400, run))
+    journal.prune()
+    got = journal.receipt(run)
+    assert not Path(slot).exists() and not got["undoable"] and got["items"][0]["text"].endswith("for good")
+    assert not journal.undo(run)[0]
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

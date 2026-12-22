@@ -15,6 +15,7 @@ from . import journal
 
 OUT_LIMIT = 4000
 OUT_FILE_MAX = 64 << 20  # a runaway command must not fill the disk
+NAMED_MAX, NAMED_SIZE = 40, 20 << 20  # files a script names that are copied before it runs: how many, how big each
 GRACE = 5  # seconds between asking a script to end and killing it: time for a half-done copy to be cleared away
 HERE = Path(__file__).parent
 ASKPASS = HERE / "askpass.sh"
@@ -109,6 +110,68 @@ def _tail(fd, n):
     return os.pread(fd, n, max(0, size - n)).decode(errors="replace")  # pread: the script shares this file's position
 
 
+_PATHS = [re.compile(p) for p in (
+    r'"((?:~|\$HOME|\$\{HOME\})?/[^"\n]+)"', r"'((?:~|\$HOME|\$\{HOME\})?/[^'\n]+)'",
+    r"((?:~|\$HOME|\$\{HOME\})?/(?:\\.|[^\s\"'`;|&<>()$*?\\])+)")]
+_CD = re.compile(r"\bcd\s+(\"[^\"\n]+\"|'[^'\n]+'|[^\s;&|]+)")
+_NAME = re.compile(r"(?<![\w./~-])[\w-][\w.-]*\.\w+(?![\w/])")
+
+
+def _named(script):
+    """The files a script names: full paths anywhere in it, and plain names in ~ or a folder it changes to."""
+    home = str(Path.home())
+
+    def full(p):
+        return re.sub(r"^(~|\$HOME|\$\{HOME\})(?=/|$)", lambda m: home, re.sub(r"\\(.)", r"\1", p.strip("\"'")))
+    paths = [full(p) for rx in _PATHS for p in rx.findall(script)]
+    folders = [f for f in [home, *map(full, _CD.findall(script))] if f.startswith("/")]
+    paths += [os.path.join(f, n) for f in folders for n in _NAME.findall(script)]
+    real = dict.fromkeys(os.path.realpath(p) for p in paths if len(p) < 4000 and "\0" not in p)
+    mine = os.path.dirname(os.path.realpath(journal.DB))
+    return [p for p in real if not journal.under(p, mine) and not p.startswith(("/dev/", "/proc/", "/sys/"))][:NAMED_MAX]
+
+
+def _look(script, run_id):
+    """{path: (its state, a copy or None)} for the files this script names, taken before it runs."""
+    seen = {}
+    for p in _named(script):
+        slot, was = None, "" if not os.path.lexists(p) else None
+        if was is None:
+            if not os.path.isfile(p) or not os.access(p, os.R_OK | os.W_OK):
+                continue
+            was = journal.state(p)
+            if os.path.getsize(p) <= NAMED_SIZE:
+                try:
+                    slot = journal.slot(run_id)
+                    journal.copy(p, slot)
+                except OSError:
+                    slot = None
+        seen[p] = (was, slot)
+    return seen
+
+
+def _compare(seen, run_id):
+    """Journal what other programs in the script did to the files it names: Python, an editor, > and >>."""
+    # ponytail: a file both edited by a program and moved by a wrapper has only the move here
+    acts = journal._acts(run_id)
+    known = {p for a in acts for p in (a["src"], a["dst"]) if p}
+    trees = {p for a in acts if a["kind"] != "mkdir" for p in (a["src"], a["dst"]) if p}  # went along with a folder
+    for p, (was, slot) in seen.items():
+        now = journal.state(p)
+        used = False
+        if now != was and p not in known and not trees.intersection(journal._above(p)) and not os.path.isdir(p):
+            if was and not slot:
+                journal.other(run_id, f"{'Changed' if now else 'Deleted'} {p}, which was too big to keep a copy of")
+            elif now:
+                journal.finish(journal.add(run_id, "edit" if was else "create", None, p, slot, was), now)
+                used = True
+            else:
+                journal.finish(journal.add(run_id, "delete", p, None, slot, was))
+                used = True
+        if slot and not used and os.path.lexists(slot):
+            os.unlink(slot)
+
+
 def _env(run_id, approved):
     broken = [n for n in ("mv", "cp", "rm", "sudo") if not os.access(SHIMS / n, os.X_OK)]
     if broken:  # bash would silently use the real command
@@ -130,7 +193,7 @@ def run(script, run_id, approved=False, on_line=None, stop=None, timeout=600):
     script's whole process group ends and the exit code is 130. A timeout gives 124. Apps it launched stay open.
 
     An app stays open after stop or timeout if it was started with setsid, gtk-launch, gio open or xdg-open. A command
-    already running as root can't be ended from here. Files made with > are not journaled (see journal.py)."""
+    already running as root can't be ended from here."""
     if stop and stop.is_set():
         return 130, "(stopped before it started)"
     env = _env(run_id, approved)
@@ -138,6 +201,7 @@ def run(script, run_id, approved=False, on_line=None, stop=None, timeout=600):
     if approved:
         for reason in dict.fromkeys(r for r, lasting in _found(script) if lasting):
             journal.other(run_id, f"You allowed a script that {reason}; Mus can't undo that part")
+    seen = _look(script, run_id)
     # a file, not a pipe: a GUI app that inherits stdout must not keep us waiting. Append mode, so it can be emptied.
     with tempfile.TemporaryFile("a+b") as f:
         proc = subprocess.Popen(["bash", "-c", script], cwd=Path.home(), env=env, stdin=subprocess.DEVNULL, stdout=f,
@@ -165,6 +229,7 @@ def run(script, run_id, approved=False, on_line=None, stop=None, timeout=600):
         finally:
             if note or rc is None:  # rc is None: on_line raised, so nobody is left to watch the script
                 _end(proc)
+            _compare(seen, run_id)
         size = os.fstat(f.fileno()).st_size
         out = _tail(f.fileno(), OUT_LIMIT * 4)
     if size > OUT_LIMIT * 4 or len(out) > OUT_LIMIT:

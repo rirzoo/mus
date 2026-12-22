@@ -3,8 +3,9 @@
 The wrappers in shims/ write here from their own short-lived processes, so this module stays cheap to import (no pathlib,
 no subprocess) and holds the few careful file operations that both they and undo need.
 
-Limit: only the wrapped commands (mv, cp, rm, mkdir, ln, tee, sed -i, touch, rmdir, gio trash) are recorded. A file made
-or appended to with > or >>, or changed inside another program, is not in the receipt."""
+Recorded: the wrapped commands (mv, cp, rm, mkdir, ln, tee, sed -i, touch, rmdir, gio trash), and whatever else happened
+to files the script names (see runner._look). Limit: a file that a program changes and the script doesn't name is not
+in the receipt."""
 import os
 import re
 import sqlite3
@@ -15,6 +16,7 @@ DB = os.path.expanduser("~/.local/share/mus/journal.db")  # tests replace it, li
 SHIMS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "shims")
 ASIDE, TMP = ".mus-undo-", ".mus-tmp-"
 PENDING, DONE, PROBLEM = 0, 1, 2
+KEEP_DAYS = 7  # how long a deleted or replaced file can still be brought back
 OPS = {"mkdir": "create", "rmdir": "delete", "times": "edit"}  # kinds the contract has no name for
 
 
@@ -417,6 +419,21 @@ def undo(run):
     n = len(acts)
     return True, show(f"Undone: {n} change{'s' * (n != 1)} reversed." + (f" Could not clear away {', '.join(left)}."
                                                                          if left else ""))
+
+
+def prune(days=KEEP_DAYS):
+    """Drop saved copies older than this. They hold what the user deleted or replaced, so they must not pile up."""
+    base = os.path.join(os.path.dirname(DB), "backups")
+    for row in _sql("SELECT id FROM runs WHERE at < ?", (time.time() - days * 86400,)):
+        folder = os.path.join(base, row["id"])
+        if re.fullmatch(r"[0-9a-f]{12}", row["id"]) and os.path.isdir(folder):
+            try:
+                erase(folder, ours=True)
+            except OSError:  # next time
+                continue
+            _sql("UPDATE acts SET backup = NULL, kind = CASE WHEN kind = 'delete' THEN kind ELSE 'other' END, "
+                 "note = coalesce(note, 'Replaced or edited ' || CAST(dst AS TEXT)) WHERE run = ? "
+                 "AND backup IS NOT NULL AND kind != 'trash'", (row["id"],))
 
 
 def forget(chat):

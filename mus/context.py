@@ -13,7 +13,7 @@ from . import skills
 
 HOME = Path.home()
 CACHE = HOME / ".cache/mus/snapshot.txt"
-NOTES = Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config")) / "mus/mus.md"  # facts, never in the repo
+NOTES = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config") / "mus/mus.md"  # facts, never in the repo
 PREFS = NOTES.with_name("personality.md")  # how to answer, written by `mus setup`
 MAX_NOTE = 300
 MAX_AGE = 24 * 3600
@@ -103,7 +103,7 @@ def build():
         "system": [sh(". /etc/os-release; echo $PRETTY_NAME"), f"kernel {os.uname().release}",
                    f"{sh('gnome-shell --version')} on {os.environ.get('XDG_SESSION_TYPE', 'wayland')}",
                    f"user {os.environ.get('USER', '')}, home {HOME}, shell {os.environ.get('SHELL', '')}"],
-        "user dirs": [f"{k}: {v}" for k, v in xdg.items() if v],
+        "user dirs": [f"{k}: {v}" for k, v in xdg.items() if v and v != str(HOME)],  # the home folder means "not set"
         "default apps": [f"browser: {sh('xdg-settings get default-web-browser')}"] + [f"{m}: {v}" for m, v in mime.items() if v],
         "keybindings (gsettings)": keybindings(),
         "installed CLI tools": [" ".join(t for t in TOOLS if shutil.which(t))],

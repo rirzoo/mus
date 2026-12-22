@@ -330,6 +330,40 @@ def test_stopped_copy():
     assert rc == 124 and os.listdir(d) == ["a"] and not r["items"] and r["problems"], (os.listdir(d), r)
 
 
+def test_named_files():
+    # changes made by other programs, and by >, reach the receipt and can be undone when the script names the file
+    def py(code):
+        return f"{sys.executable} -c '{code}'"
+    for script, op, name in (
+            (py('open("a.txt", "a").write("more")'), "edit", "a.txt"), ("echo more >> a.txt", "edit", "a.txt"),
+            (py('open("new.txt", "w").write("x")'), "create", "new.txt"), ("echo x > new.txt", "create", "new.txt"),
+            ("mkdir sub; echo x > \"$PWD\"/sub/new.txt; cd sub; ls new.txt", None, None),
+            (py('import os; os.replace("a.txt", "b.bin")'), "delete", "a.txt")):
+        d, rc, out, r, undo = go(script, ["a.txt"])
+        assert rc == 0, out
+        if op:
+            assert [(i["op"], os.path.basename(i["dst"] or i["src"])) for i in r["items"]][:1] == [(op, name)], (script, r)
+            assert r["undoable"] and not r["problems"]
+            if op != "delete":
+                undo()
+    # by full path, with a space, from another folder
+    d, rc, out, r, undo = go("true", ["my file.csv"])
+    run = journal.begin("c")
+    runner.run(py(f'open("{d}/my file.csv", "a").write("x")'), run)
+    assert [i["op"] for i in journal.receipt(run)["items"]] == ["edit"] and journal.undo(run)[0]
+    assert (d / "my file.csv").read_text() == "I was my file.csv"
+    # what a wrapper did is not listed twice, also when a whole folder went along
+    for script in ("mkdir p; mv a.txt p/", "mkdir p; mv f p/; ls p/f/a.txt; cd p", "cat a.txt", "touch a.txt"):
+        d, rc, out, r, undo = go(script, ["a.txt", "f/a.txt"])
+        ops = [i["op"] for i in r["items"]]
+        assert "delete" not in ops and len(ops) == {"cat a.txt": 0, "touch a.txt": 1}.get(script, 2), (script, r)
+        if ops:
+            undo()
+    # nothing is kept for files that did not change
+    d, rc, out, r, _ = go("cat a.txt", ["a.txt"])
+    assert not r["undoable"]
+
+
 if __name__ == "__main__":
     names = sys.argv[1:] or [n for n in globals() if n.startswith("test_")]
     if len(names) == 1:

@@ -198,7 +198,7 @@ def undone(run, turn, words):
         events, log = map(json.loads, con.execute("SELECT events, log FROM turns WHERE id = ?", (turn,)).fetchone())
         for ev in events:
             if ev["t"] == "receipt" and ev["run"] == run:
-                ev["undoable"] = False
+                ev.update(undoable=False, undone=words)
         log.append(_user("The user undid this script's changes.\n" + _data("undo", words)))
         con.execute("UPDATE turns SET events = ?, log = ? WHERE id = ?", (json.dumps(events), json.dumps(log), turn))
 
@@ -500,6 +500,8 @@ def _run(s, runtime):
         comment = re.search(r"^#\s*([^!\s].*)", script, re.M)
         why = s["plan"][s["at"]] if s["at"] < len(s["plan"]) else comment[1] if comment else ""
         turn.emit({"t": "run", "run": run, "cmd": script, "why": why})  # on disk before the script starts
+        for reason in dict.fromkeys(r for rx, r in skills.gates() if s["approved"] and re.search(rx, script)):
+            journal.other(run, f"You allowed a script that {reason}; Mus can't undo that part")
         try:
             rc, out = runner.run(script, run, approved=s["approved"], stop=turn.stop,
                                  on_line=lambda line: turn.emit({"t": "progress", "v": line}))
@@ -507,9 +509,20 @@ def _run(s, runtime):
             rc, out = 1, f"could not run the script: {type(e).__name__}: {e}"
     got = _receipt(run)
     show = got["problems"] + ([f"the script failed (exit {rc})"] if rc and got["items"] else [])
-    if got["items"] or show:
-        turn.emit({"t": "receipt", "run": run, **got, "problems": show})
+    turn.emit({"t": "receipt", "run": run, **got, "problems": show})  # an empty one says: this changed nothing
     return {"rc": rc, "out": out, "receipt": got}
+
+
+# (what a script says it does, the word for it, the receipt entries that would show it)
+CLAIMS = [(re.compile(rf"(^|[\s;|&(]){cmd}", re.M), word, ops) for cmd, word, ops in (
+    (r"mv\s", "moved", {"move"}), (r"cp\s", "copied", {"copy"}), (r"gio\s+trash\s", "trashed", {"trash"}),
+    (r"rm\s", "deleted", {"delete"}), (r"sed\s[^\n]*(-\w*i|--in-place)\b", "edited", {"edit"}))]
+
+
+def _idle(script, got):
+    """What the script was meant to do to files and didn't, although it exited 0: `find -exec mv` with no match."""
+    ops = {i["op"] for i in got["items"]}
+    return [word for rx, word, need in CLAIMS if rx.search(script) and not ops & (need | {"overwrite", "other"})]
 
 
 def _verify(s, runtime):
@@ -528,12 +541,17 @@ def _verify(s, runtime):
             up.update(_end("gaveup", "the same script failed twice, so I stopped"))
     else:
         plan, at = s["plan"], s["at"]
+        if idle := _idle(job["script"], got):
+            job = {**job, "done": ""}
+            heard += (f"\nBut nothing was {' or '.join(idle)}, so your <done> line was not shown. If that is wrong, "
+                      "look at what is really there and fix it. If it is right, tell the user plainly.")
         up["said"] = said = s["said"] + [job["done"].replace("{out}", s["out"].strip()[:500])]
         if job["done"] and at < len(plan):
             up["at"] = at = at + 1
             if at < len(plan):
                 turn.emit({"t": "step", "n": at})
-                heard += f"\nStep {at} of {len(plan)} is done. Go on with step {at + 1}: {plan[at]}"
+                heard += (f"\nStep {at} of {len(plan)} is done. Next is step {at + 1}: {plan[at]}\n"
+                          "If a script above already did that, do not do it again: check it, then answer with <done>.")
         if todo:
             up["next"] = "risk"
         elif all(said) and at >= len(plan):  # no second model call just to say "done"

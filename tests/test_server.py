@@ -103,7 +103,7 @@ def test_answer():
         assert json.loads(list(r)[-1]) == {"t": "done", "v": "ok"}
     assert mark.read_text() == "x\n" and state(chat) == "done"
     # a finished turn replays without the old question
-    assert kinds(call({"op": "watch", "chat": chat})) == ["run", "done"]
+    assert kinds(call({"op": "watch", "chat": chat})) == ["run", "receipt", "done"]
 
 
 def test_double_answer_race():
@@ -147,10 +147,10 @@ def test_watch():
     for s in (a, b):
         with s, s.makefile() as r:
             ev = [json.loads(x) for x in r]
-        assert ev[0]["t"] == "chat" and kinds(ev) == ["plan", "step", "run", "step", "done"] and shown(ev) == "All good."
+        assert ev[0]["t"] == "chat" and kinds(ev) == ["plan", "step", "run", "receipt", "step", "done"] and shown(ev) == "All good."
         assert any(e["t"] == "progress" for e in ev)
     # after the end the same events come back, and an unfinished turn never shows as a stored answer
-    assert kinds(call({"op": "watch", "chat": chat})) == ["plan", "step", "run", "step", "done"]
+    assert kinds(call({"op": "watch", "chat": chat})) == ["plan", "step", "run", "receipt", "step", "done"]
 
 
 def test_stop():
