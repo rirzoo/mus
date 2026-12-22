@@ -34,7 +34,9 @@ export function send(req, onEvent, onEnd, onError) {
                 return;
             }
             try {
-                onEvent(JSON.parse(line));
+                const ev = JSON.parse(line);
+                if (ev && typeof ev === 'object')
+                    onEvent(ev);
             } catch (e) {
                 logError(e, 'mus');
             }
@@ -45,7 +47,13 @@ export function send(req, onEvent, onEnd, onError) {
     return run;
 }
 
-export function write(run, obj) {
+// let go of a request: nothing more arrives from it
+export function drop(run) {
+    run.cancellable.cancel();
+    run.conn?.close_async(GLib.PRIORITY_DEFAULT, null, null);
+}
+
+function write(run, obj) {
     const bytes = new GLib.Bytes(new TextEncoder().encode(`${JSON.stringify(obj)}\n`));
     run.conn.get_output_stream().write_bytes_async(bytes, GLib.PRIORITY_DEFAULT, run.cancellable, (s, r) => {
         try {
