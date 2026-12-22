@@ -8,22 +8,25 @@ from . import config, quota
 
 # no first word by now (usually ~1.5 s): ping the provider to tell a slow network from a slow model
 SLOW_FIRST, SLOW_PING = 2.5, 1.0
-RETRY_WAIT = 1.0
+RETRY_WAITS = (1.0, 4.0)  # overloaded: ask again after these pauses
 IDLE = 240  # seconds a warmed connection is kept; the libraries' own 5 s ends while the user is still typing
-SILENCE = 600  # seconds without a byte before a request counts as dead; a strong model may think for minutes
+SILENCE = 60  # seconds without a byte before a request counts as dead
+LOCAL_SILENCE = 600  # a model on this computer may need minutes to load and think
+REST = 120  # seconds the fast model stands in after the strong one couldn't answer
 LABELS = {"gemini": "Gemini", "anthropic": "Anthropic", "openai": "OpenAI"}
 KEYISH = re.compile(r"\b(sk-|AIza|AQ\.)[\w.*-]{6,}")  # also catches a key a provider quotes back half-hidden
 _clients, _cfg = {}, None
 _lock = threading.Lock()
 _last_call = 0.0
+_resting = {}  # strong model -> when to ask it again
 
 
 class ModelError(Exception):
     """why is one of key, network, quota, api, blocked, cutoff (see the contract); str() is for people."""
 
-    def __init__(self, why, text):
+    def __init__(self, why, text, busy=False):
         super().__init__(text)
-        self.why = why
+        self.why, self.busy = why, busy  # busy: this model can't answer now, another one may
 
 
 def _model(name):
@@ -59,7 +62,7 @@ def _client(p, model, key, quick):
 
 def _build(kind, url, model, key, quick):
     import httpx2  # what all three SDKs use now, in place of httpx
-    net = {"timeout": httpx2.Timeout(SILENCE, connect=15), "limits": httpx2.Limits(keepalive_expiry=IDLE)}
+    net = {"timeout": httpx2.Timeout(LOCAL_SILENCE if config.is_local(url) else SILENCE, connect=15), "limits": httpx2.Limits(keepalive_expiry=IDLE)}
     # one attempt each: the libraries retry in silence, and a wait has to be shown
     if kind == "gemini":
         from langchain_google_genai import ChatGoogleGenerativeAI
@@ -175,13 +178,15 @@ def _explain(e, provider, model, ks, url):
     low = f"{said} {kind} {getattr(e, 'code', '')}".lower()
     if (isinstance(e, lc.ModelRateLimitError) or code in (402, 429) or "rate_limit" in low
             or "insufficient_quota" in low or "credit balance" in low):
-        return ModelError("quota", f"{label} says this key is out of quota or credit"), False
+        return ModelError("quota", f"{label} says this key is out of quota or credit", busy=True), False
     if (isinstance(e, (lc.ModelAuthenticationError, lc.ModelPermissionDeniedError)) or code in (401, 403)
             or "api key not valid" in low or "api key expired" in low or "authentication_error" in low):
         return ModelError("key", f"{label} refused the API key; check it in Mus settings"), False
     if isinstance(e, lc.IncompleteStreamError):
         return ModelError("network", f"{label} hung up before the reply was finished"), False
-    if isinstance(e, (lc.ModelConnectionError, lc.ModelTimeoutError, httpx2.TransportError)):
+    if isinstance(e, (lc.ModelTimeoutError, httpx2.ReadTimeout)) or isinstance(e.__cause__, httpx2.ReadTimeout):
+        return ModelError("network", f"{label} stopped answering", busy=True), False
+    if isinstance(e, (lc.ModelConnectionError, httpx2.TransportError)):
         hint = f"is it running at {url}?" if config.is_local(url) else "check the connection"
         return ModelError("network", f"can't reach {label}; {hint}"), False
     if isinstance(e, lc.ModelNotFoundError) or code == 404:
@@ -190,7 +195,7 @@ def _explain(e, provider, model, ks, url):
         return ModelError("api", f"this chat is too long for {model}; start a new one"), False
     if isinstance(e, lc.ModelAPIError) or (code or 0) >= 500 or "overloaded" in low:
         return ModelError("api", f"{label} is overloaded or down ({code if code and code != 200 else 'busy'}); "
-                                 "try again in a minute"), True
+                                 "try again in a minute", busy=True), True
     return ModelError("api", f"{label} error{f' {code}' if code else ''}: {said or type(e).__name__}"), False
 
 
@@ -206,6 +211,29 @@ def _details(e):
 
 
 def stream(tier, system, messages, emit):
+    """_stream(), with the fast model standing in for a strong one that is overloaded, silent or out of quota."""
+    cfg = config.load()
+    strong = cfg["strong"]
+    if tier != "strong" or strong == cfg["fast"]:
+        yield from _stream(tier, system, messages, emit)
+        return
+    if time.time() >= _resting.get(strong, 0):
+        sent = False
+        try:
+            for text in _stream(tier, system, messages, emit):
+                sent = True
+                yield text
+            return
+        except ModelError as e:
+            if sent or not e.busy:
+                raise
+            said = str(e)
+        _resting[strong] = time.time() + REST
+        emit({"t": "wait", "why": "model", "v": f"{said.partition(';')[0]}; going on with the fast model"})
+    yield from _stream("fast", system, messages, emit)
+
+
+def _stream(tier, system, messages, emit):
     """Yield text pieces from the model for tier "fast" or "strong".
 
     messages is [{"role": "user" or "assistant", "text": str}]. Sends `wait` events through emit(event) for a slow
@@ -216,7 +244,7 @@ def stream(tier, system, messages, emit):
     label = _label(provider)
     slow = f"{label} is slow to start" if quick else f"{model} is thinking"
     msgs, extra = _messages(p["kind"], quick, system, messages)
-    tried, again = 0, True
+    tried, waits = 0, list(RETRY_WAITS)
     while True:
         key = quota.take(ks, model=name)
         sent = False
@@ -239,11 +267,10 @@ def stream(tier, system, messages, emit):
                 emit({"t": "wait", "why": "quota", "v": "That key ran out of quota; trying the next one"})
                 continue
             if tried >= len(ks) > 1:
-                err = ModelError("quota", f"every {label} key is out of quota ({len(ks)} tried); try later")
-        elif transient and again and not sent:
-            again = False
-            emit({"t": "wait", "why": "model", "v": f"{label} is overloaded; trying once more"})
-            time.sleep(RETRY_WAIT)
+                err = ModelError("quota", f"every {label} key is out of quota ({len(ks)} tried); try later", busy=True)
+        elif transient and waits and not sent:
+            emit({"t": "wait", "why": "model", "v": f"{label} is overloaded; trying again"})
+            time.sleep(waits.pop(0))
             continue
         raise err
 

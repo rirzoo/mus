@@ -20,7 +20,7 @@ from mus import config, models, quota  # noqa: E402
 quota.STATE = Path(os.environ["HOME"]) / "quota.json"
 KINDS = ("gemini", "anthropic", "openai")
 K1, K2 = "sk-first-key-0001", "sk-second-key-0002"
-models.RETRY_WAIT = 0.01
+models.RETRY_WAITS = (0.01,)
 
 
 def sse(*events, kind):
@@ -234,12 +234,36 @@ def test_slow():
 
 
 def test_silence():
-    models.SILENCE, before = 0.3, models.SILENCE  # a server that stops answering ends the request, in every library
+    models.LOCAL_SILENCE, before = 0.3, models.LOCAL_SILENCE  # a server that stops answering ends the request, in every library
     for kind in KINDS:
         t = time.time()
         err = ask(kind, lambda h: time.sleep(2))[1]
         assert err.why == "network" and time.time() - t < 1.5, (kind, err)
-    models.SILENCE = before
+    models.LOCAL_SILENCE = before
+
+
+def test_stand_in():
+    def go(*answers):
+        srv = Server(*answers)
+        use("openai", srv.url)
+        config.save(strong="openai:big")
+        ev, text = [], ""
+        try:
+            for t in models.stream("strong", "S", [{"role": "user", "text": "hi"}], ev.append):
+                text += t
+        except models.ModelError as e:
+            text += f"!{e.why}"
+        return text, [b["model"] for _, b in srv.seen], [e["v"] for e in ev if "going on" in e.get("v", "")]
+    ok, busy = reply("openai", ["ok"]), refuse("openai", 503)
+    models._resting.clear()
+    assert go(ok) == ("ok", ["big"], [])
+    text, asked, told = go(busy, busy, ok)
+    assert text == "ok" and asked == ["big", "big", "some-flash"] and len(told) == 1, (text, asked, told)
+    assert go(ok) == ("ok", ["some-flash"], [])  # it rests for a while instead of being asked at every step
+    models._resting.clear()
+    assert go(refuse("openai", 429), ok)[:2] == ("ok", ["big", "some-flash"])
+    models._resting.clear()
+    assert go(refuse("openai", 401))[:2] == ("!key", ["big"])  # a wrong key is for the user to fix
 
 
 def test_closed_early():
