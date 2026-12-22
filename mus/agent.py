@@ -256,7 +256,8 @@ def _save_note(req):
 
 
 def _test_key(req):
-    models.test(_text(req, "provider"), _text(req, "model"))
+    # no model: the settings window asks this for a provider that neither tier uses yet
+    models.test(_text(req, "provider"), _text(req, "model") if req.get("model") else "")
     yield {"t": "ok"}
 
 
@@ -294,7 +295,7 @@ def preload():
 
 def shutdown(seconds=8):
     """End running scripts before the daemon exits. Turns waiting for approval stay as they are, on disk."""
-    halt = {"t": "error", "why": "crash", 
+    halt = {"t": "error", "why": "crash",
             "v": "Mus was restarted before this finished. Nothing will be run again by itself."}
     with _lock:
         busy = [t for t in _turns.values() if not t.pending]

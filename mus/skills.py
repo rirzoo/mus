@@ -9,7 +9,7 @@ from pathlib import Path
 from . import config
 
 BUNDLED = Path(__file__).parent / "skills_bundled"
-USER = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "mus/skills"
+USER = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "mus/skills"
 NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")  # the folder name; it goes into prompts and paths
 MAX_SIZE = 64_000
 log = logging.getLogger("mus")

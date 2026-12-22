@@ -15,7 +15,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import agent, config, context, graph, memory
+from . import agent, config, context, graph, journal, memory
 
 MAX_REQUEST = 1 << 20
 SOCK = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "mus.sock"
@@ -53,6 +53,7 @@ class Handler(socketserver.StreamRequestHandler):
 
 def cmd_serve(a):
     graph.recover()
+    journal.prune()
     SOCK.unlink(missing_ok=True)
     socketserver.ThreadingUnixStreamServer.daemon_threads = True
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
@@ -230,6 +231,8 @@ def cmd_setup(a):
     if not shutil.which("secret-tool"):
         sys.exit("mus: secret-tool not found; install libsecret (Fedora) or libsecret-tools (Ubuntu)")
     print("1. Gemini API keys (https://aistudio.google.com/apikey); with several, Mus moves on before one runs out")
+    if config.locked("gemini"):
+        sys.exit("mus: your keyring is locked, so the stored keys can't be read; unlock it and run setup again")
     have = config.keys("gemini")
     n = input(f"  {len(have)} stored. How many keys will you enter? (Enter keeps them) " if have
               else "  How many keys do you have? (Enter to skip) ").strip()

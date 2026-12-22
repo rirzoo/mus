@@ -94,6 +94,7 @@ def test_setup():
     cli.has_sudo_password = lambda: True
     cli.subprocess = type("S", (), {"run": lambda *a, **k: type("R", (), {"stdout": f"['{cli.EXT_UUID}']"})})
     config.keys, config.set_keys = lambda p: [], lambda p, v: saved.append((p, v))
+    config.locked = lambda p: False
     cli.getpass.getpass = lambda q: "k1"
     typed = iter(["1", "short", "", "", ""])
     keep, __builtins__.input = __builtins__.input, lambda q="": next(typed)
@@ -103,6 +104,13 @@ def test_setup():
         __builtins__.input, cli.subprocess = keep, subprocess
     assert saved == [("gemini", ["k1"])] and context.PREFS.read_text() == "- Length: short\n" and "mus settings" in out
     assert "mus serve" in cli.UNIT.read_text() and ran
+    # keys that are there but locked are never replaced
+    config.locked = lambda p: True
+    try:
+        cli.cmd_setup(None)
+        raise AssertionError("setup went on")
+    except SystemExit as e:
+        assert "locked" in str(e) and len(saved) == 1
 
 
 def test_prompt():

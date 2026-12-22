@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "mus"
 version = "0.1.0"
-description = "One-prompt errand mouse for the GNOME desktop: a popup plus a CLI, backed by Gemini"
+description = "A small desktop assistant for GNOME: a popup and a CLI that run errands, check them and can undo them"
 license = "MIT"
 requires-python = ">=3.11"
 dependencies = [
@@ -14,6 +14,7 @@ dependencies = [
     "langchain-google-genai>=4.6,<5",
     "langchain-openai>=1.8,<2",
     "langchain-anthropic>=1.9,<2",
+    "httpx2>=2,<3",  # what the provider SDKs use; models.py sets their timeouts through it
 ]
 
 [project.scripts]

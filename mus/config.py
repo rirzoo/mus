@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 FAST = "gemini:gemini-3.5-flash-lite"
 STRONG = "gemini:gemini-3.8-flash"
-FILE = Path.home() / ".config/mus/config.json"
+FILE = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "mus/config.json"
 # the providers that need no entry in the file; prefs.js has the same list
 BUILTIN = {"gemini": {"kind": "gemini", "base_url": "https://generativelanguage.googleapis.com"},
            "anthropic": {"kind": "anthropic", "base_url": "https://api.anthropic.com"},
@@ -144,6 +144,18 @@ def secret(kind):
     except (FileNotFoundError, subprocess.TimeoutExpired):  # no libsecret, or no keyring service answering
         return None
     return r.stdout.strip() or None
+
+
+def locked(provider):
+    """Whether the keyring holds keys for this provider but won't show them, so nobody replaces them unseen."""
+    if keys(provider):
+        return False
+    try:
+        r = subprocess.run(["secret-tool", "search", "--all", "service", "mus", "key", _entry(provider)],
+                           capture_output=True, text=True, timeout=5)
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return False
+    return bool(r.stdout.strip())
 
 
 def _entry(provider):

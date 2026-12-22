@@ -17,7 +17,7 @@ Gio._promisify(Secret, 'password_store', 'password_store_finish');
 Gio._promisify(Secret, 'password_clear', 'password_clear_finish');
 Gio._promisify(Gtk.FileLauncher.prototype, 'launch', 'launch_finish');
 
-const DIR = GLib.build_filenamev([GLib.get_home_dir(), '.config', 'mus']); // the daemon looks here whatever XDG says
+const DIR = GLib.build_filenamev([GLib.get_user_config_dir(), 'mus']);
 const CONFIG = GLib.build_filenamev([DIR, 'config.json']);
 // the same defaults and rules as config.py
 const TIERS = {fast: 'gemini:gemini-3.5-flash-lite', strong: 'gemini:gemini-3.8-flash'};
