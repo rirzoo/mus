@@ -1,87 +1,119 @@
-"""Offline checks for the approval gate, the <run> loop, § handling and wait events."""
-import tempfile
+"""Offline checks for the command line, with a daemon and without one, and for the prompt files."""
+import contextlib
+import io
+import os
+import pty
+import signal
+import subprocess
+import sys
+import time
 from pathlib import Path
 
-from helpers import Stub, agent, memory, quota_error, run, shown, waits
+from helpers import (HOME, RECEIPT, agent, call, cli, config, context, daemon, eventually, graph, kinds, model, moved, one,
+                     serve, undone)
 
 
-def test_gate():
-    for s in ("sudo dnf install -y cowsay", "rm -rf ~/x", "dd if=a of=/dev/sda", "pkexec true", "mkfs.ext4 /dev/sdb1",
-              "chmod -R 777 /", "echo x > /dev/sda"):
-        assert agent.GATED.search(s), s
-    for s in ("mv -n ~/Downloads/a.jpg ~/projects/", "gio trash old.txt", "rmdir empty", "ls -l /", "dnf list cowsay",
-              "chmod -R 755 ~/proj"):
-        assert not agent.GATED.search(s), s
+def mus(*argv, stdin="notty"):
+    """Run the CLI in this process; (exit code, stdout, stderr). stdin is what the user types, if there is a terminal."""
+    out, err = io.StringIO(), io.StringIO()
+    keep, sys.argv, sys.stdin = (sys.argv, sys.stdin), ["mus", *argv], io.StringIO(stdin)
+    sys.stdin.isatty = lambda: stdin != "notty"
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = cli.main()
+            except SystemExit as e:
+                code = e.code
+    finally:
+        sys.argv, sys.stdin = keep
+    return code, out.getvalue(), err.getvalue()
 
 
-def test_loop():
-    # § marker split across chunks is stripped and the answer remembered
-    stub, ev = run([["§", " Press `Super+T`"]], prompt="terminal shortcut")
-    assert shown(ev) == "Press `Super+T`"
-    assert memory.lookup("terminal shortcut") == "Press `Super+T`"
-    # a § the model repeats on later lines never reaches the screen
-    stub, ev = run([["§ UI: `Shift+Super+S`\n§ Window: `Alt+Print`"]])
-    assert shown(ev) == "UI: `Shift+Super+S`\nWindow: `Alt+Print`"
-    # a successful script with <done> ends the prompt without a second call; a tag split across chunks stays hidden
-    stub, ev = run([["Checking.\n<r", "un>\necho 42\n</run>\n<done>answer: {out}</done>"]])
-    assert stub.calls == 1 and ev[-1] == {"t": "done", "v": "answer: 42"} and shown(ev) == "Checking.\n"
-    # a fenced script still runs
-    stub, ev = run([["<run>\n```bash\necho 7\n```\n</run><done>{out}</done>"]])
-    assert ev[-1] == {"t": "done", "v": "7"}
-    # a failing script goes back to the model, which then finishes
-    stub, ev = run([["<run>exit 3</run><done>ok</done>"], ["fixed"]])
-    assert stub.calls == 2 and ev[-1] == {"t": "done"}
-    # gated script: declined means it never runs
-    marker = Path(tempfile.mkdtemp()) / "ran"
-    stub, ev = run([[f"<run>sudo true; touch {marker}</run><done>ok</done>"], ["run it yourself"]])
-    assert stub.calls == 2 and not marker.exists()
-    # an unclosed <run> is reported back, not executed
-    stub, ev = run([["<run>\necho hi"], ["sorry"]])
-    assert stub.calls == 2 and not any(e["t"] == "run" for e in ev)
-    # a safety block ends the prompt with an error instead of looping
-    stub, ev = run([["no"]], finish="SAFETY")
-    assert stub.calls == 1 and ev[-1]["t"] == "error"
+def errands():
+    m = model("Hi.", "You said hello.")
+    assert mus("say hello")[:2] == (0, "Hi.\n") and mus("-c", "what did I say?")[:2] == (0, "You said hello.\n")
+    assert "say hello" in m.heard()
+    assert "say hello" in mus("chats")[1]
+    # a receipt with full paths, then undo of the latest run
+    RECEIPT[": mv"] = moved()
+    model("<run>: mv</run><done>Moved it.</done>")
+    code, out, err = mus("move it")
+    assert code == 0 and out.strip() == "Moved it." and "Moved a.jpg to /h/pics/a.jpg" in err and "mus undo" in err
+    code, out, _ = mus("undo")
+    assert code == 0 and "back to /h/a.jpg" in out and len(undone) == 1
+    # approvals: typed yes, typed no, and no terminal to ask
+    for typed, runs in (("y\n", True), ("n\n", False), ("", False), ("notty", False)):
+        model("<run>: sudo; touch cli-ran</run><done>ok</done>", "Run it yourself.")
+        code, out, err = mus("upgrade", stdin=typed)
+        assert (HOME / "cli-ran").exists() == runs and ("did not run" in out) != runs, (typed, out)
+        assert ("needs root" in err) == (typed != "notty")
+        (HOME / "cli-ran").unlink(missing_ok=True)
+    model(KeyError("x"))
+    assert mus("fail")[0] == 1
 
 
-def test_wait():
-    import time
-    # each turn's first chunk says the model has started; a failed script says it's retrying, a 429 that it switched keys
-    stub, ev = run([["<run>exit 3</run><done>ok</done>"], ["fixed"]])
-    assert [e["why"] for e in ev if e["t"] == "wait"] == ["work", "retry", "work"]
-    stub, ev = run([quota_error("PerMinute", 5), ["hi"]], keys=("q1", "q2"))
-    assert waits(ev) == ["quota"]
-    # a declined approval isn't a retry
-    stub, ev = run([["<run>sudo true</run><done>ok</done>"], ["run it yourself"]])
-    assert waits(ev) == []
-    # a late first token: the ping decides whether the model, the network or the connection is the problem
-    import httpx
+def test_without_daemon():
+    errands()
+    undone.clear()
 
-    def ping(err):
-        def get(model, config):
-            if err:
-                raise err
-        return get
-    agent.SLOW_FIRST = 0.05
-    for err, why in ((None, "model"), (httpx.ReadTimeout("slow"), "network"), (httpx.ConnectError("down"), "offline")):
-        stub = Stub([["hi"]])
-        stub.get = ping(err)
-        gen = stub.generate_content_stream
-        stub.generate_content_stream = lambda **kw: (time.sleep(0.4), gen(**kw))[1]
-        agent.client = lambda key=None: stub
-        ev = []
-        agent.ask("q", ev.append, lambda s: False, fresh=True)
-        assert waits(ev) == [why] and ev[-1] == {"t": "done"}, ev
-    agent.SLOW_FIRST = 2.5
+
+def test_with_daemon():
+    serve()
+    errands()
+
+
+def test_ctrl_c():
+    """Ctrl+C in a real terminal stops the run in the daemon and still shows what it changed."""
+    p = daemon("<run>touch_and_hang ctrlc</run><done>All done!</done>")
+    tty, child = pty.openpty()
+    c = subprocess.Popen([sys.executable, "-W", "ignore", "-c", "import sys; from mus import cli; sys.exit(cli.main())", "go"],
+                         cwd=Path(__file__).parent.parent, stdin=child, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        eventually((HOME / "ctrlc").exists)
+        c.send_signal(signal.SIGINT)
+        out, _ = c.communicate(timeout=8)
+        assert c.returncode == 1 and "Moved a.jpg to" in out and "stopped" in out and "All done" not in out, out
+        assert one({"op": "status"})["active"] is None
+    finally:
+        p.kill(), p.wait(), c.kill()
+        os.close(tty), os.close(child)
+
+
+def test_plain():
+    # a script or file name can't hide itself with escape codes or right-to-left tricks
+    assert cli.plain("rm x\x1b[2K\rls\u202e\n\tok") == "rm x\\x1b[2K\\x0dls\\x202e\n\tok"
+
+
+def test_setup():
+    # setup stores Gemini keys through config, answers through context.PREFS, and never calls the real tools here
+    ran, saved = [], []
+    context.PREFS = HOME / "conf/personality.md"
+    cli.UNIT = HOME / "units/mus.service"
+    cli.shutil.which = lambda c: f"/bin/{c}"
+    cli.run = lambda *cmd: ran.append(cmd)
+    cli.has_sudo_password = lambda: True
+    cli.subprocess = type("S", (), {"run": lambda *a, **k: type("R", (), {"stdout": f"['{cli.EXT_UUID}']"})})
+    config.keys, config.set_keys = lambda p: [], lambda p, v: saved.append((p, v))
+    cli.getpass.getpass = lambda q: "k1"
+    typed = iter(["1", "short", "", "", ""])
+    keep, __builtins__.input = __builtins__.input, lambda q="": next(typed)
+    try:
+        out = mus("setup")[1]
+    finally:
+        __builtins__.input, cli.subprocess = keep, subprocess
+    assert saved == [("gemini", ["k1"])] and context.PREFS.read_text() == "- Length: short\n" and "mus settings" in out
+    assert "mus serve" in cli.UNIT.read_text() and ran
 
 
 def test_prompt():
-    # who made Mus and which model it runs on come from about.md, filled in once at import
-    assert "{about}" not in agent.SYSTEM and "{model}" not in agent.SYSTEM
-    assert "Romir made Mus" in agent.SYSTEM and agent.MODEL in agent.SYSTEM
+    # what Mus says about itself comes from about.md and names the model in use
+    assert "{about}" not in graph.SYSTEM and "Romir made Mus" in graph.SYSTEM and "{model}" in graph.SYSTEM
+    for tier, name in (("fast", "quick"), ("strong", "clever")):
+        text = graph._system(tier)
+        assert name in text and "{model}" not in text and text.endswith("(snapshot)")
 
 
 if __name__ == "__main__":
-    for name, fn in list(globals().items()):
-        if name.startswith("test_"):
-            fn()
-            print("ok", name)
+    for fn in (test_plain, test_prompt, test_without_daemon, test_ctrl_c, test_with_daemon, test_setup):
+        fn()
+        print("ok", fn.__name__)
