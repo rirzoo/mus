@@ -1,0 +1,6 @@
+# BASH_ENV for the script and every bash it starts: > can't replace a file, and the wrappers stay first on PATH.
+[ -n "$MUS_SID" ] || export MUS_SID=$$
+if [ -n "$MUS_SHIMS" ] && . "$MUS_SHIMS/inside.sh"; then
+    if _mus_inside; then set -C; _mus_strip; PATH=$MUS_SHIMS:$PATH; else _mus_leave; fi
+    unset _p _st _c _r _pp _s _q; unset -f _mus_inside _mus_strip _mus_leave
+fi

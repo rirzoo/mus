@@ -7,7 +7,7 @@
   border-radius: 46px 46px 22px 22px;  /* domed crown, snug chin — less boxy */
   padding: 4px 12px 12px 12px;
   spacing: 8px;
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42);
+  box-shadow: 0 5px 18px rgba(0, 0, 0, 0.3);
 }
 
 /* aspect follows the edge it ran in from */
@@ -39,24 +39,82 @@
 .mus-status-error { color: #ffd6da; font-weight: bold; }
 .mus-status-hint { color: rgba(238, 241, 244, 0.5); font-size: 8pt; }  /* barely there: the face already told you */
 
-/* the answer is the payload: brighter, roomier, raised */
-.mus-answer-box {
+.mus-foot { spacing: 8px; }
+.mus-last { color: rgba(238, 241, 244, 0.75); font-size: 9pt; padding: 2px 6px; border-radius: 8px; }
+.mus-last:hover, .mus-last:focus { color: #eef1f4; background-color: rgba(31, 37, 43, 0.2); }
+
+/* the chat: you on dark fur, to the right; Mus on its pale belly, full width */
+.mus-feed { spacing: 8px; }
+.mus-said {
+  background-color: #4e5864;
+  color: #eef1f4;
+  font-size: 10.5pt;
+  border-radius: 14px 14px 4px 14px;
+  padding: 6px 12px;
+  margin-left: 28px;
+}
+.mus-turn {
   background-color: #eef0f3;
-  border-radius: 16px;
-  padding: 12px 16px;
-  max-height: 300px;
+  color: #20262b;
+  border-radius: 4px 16px 16px 16px;
+  padding: 11px 14px;
+  spacing: 10px;
+  font-size: 9.5pt;
 }
 .mus-answer { color: #20262b; font-size: 10.5pt; }
 
+.mus-plan { spacing: 5px; }
+.mus-step { spacing: 8px; color: #56616d; }
+.mus-step-n { min-width: 20px; text-align: center; border-radius: 10px; }
+.mus-step-text { padding-top: 1px; }
+.mus-step-past { color: #848e99; }
+.mus-step-now { color: #20262b; font-weight: bold; }
+.mus-step-now .mus-step-n { background-color: #e8a3a8; }  /* nose pink: here's where it's sniffing */
+
+.mus-cards { spacing: 8px; }
+.mus-card { background-color: #dde1e6; border-radius: 10px; padding: 8px 10px; spacing: 5px; }
+.mus-bar { spacing: 10px; }
+.mus-strong { font-weight: bold; }
+.mus-dim { color: #56616d; font-size: 9pt; }
+.mus-doubt { color: #8a2b36; }
+.mus-undone { color: #6d7884; text-decoration: line-through; }
+.mus-problem { color: #8a2b36; background-color: #f6dcde; border-radius: 8px; padding: 6px 8px; spacing: 3px; }
+.mus-cmd { font-family: monospace; font-size: 9pt; }
+.mus-link { color: #435060; font-size: 9pt; text-decoration: underline; border-radius: 6px; padding: 3px 2px; }
+.mus-link:hover { color: #20262b; }
+.mus-link:focus { box-shadow: 0 0 0 2px #4e5864; }
+
+/* history sits on the fur, like the entry: it's part of the mouse, not something it said */
+.mus-history { spacing: 6px; }
+.mus-search { background-color: #525d6a; color: #eef1f4; caret-color: #eef1f4; border: none; border-radius: 12px; padding: 6px 12px; font-size: 10pt; }
+.mus-search:focus { box-shadow: inset 0 0 0 2px #99a5b3; }
+.mus-search StLabel.hint-text { color: rgba(238, 241, 244, 0.6); }
+.mus-history-none { color: #eef1f4; font-size: 9.5pt; padding: 8px 12px; }
+.mus-chat-row { spacing: 2px; }
+.mus-chat-open { color: #eef1f4; font-size: 10pt; border-radius: 10px; padding: 6px 12px; }
+.mus-chat-open:hover, .mus-chat-open:focus { background-color: #525d6a; }
+.mus-chat-when { color: rgba(238, 241, 244, 0.7); font-size: 8.5pt; padding-left: 8px; }
+.mus-chat-del { color: rgba(238, 241, 244, 0.6); border-radius: 10px; padding: 6px 8px; font-size: 9pt; }
+.mus-chat-del StIcon { icon-size: 14px; }
+.mus-chat-del:hover, .mus-chat-del:focus { color: #eef1f4; background-color: #525d6a; }
+.mus-chat-del.mus-sure { color: #20262b; background-color: #e8a3a8; font-weight: bold; }
+
 .mus-approve {
   background-color: #3a434e;
+  color: #eef1f4;
   border-radius: 16px;
   padding: 10px 12px;
   spacing: 8px;
 }
-.mus-approve-title { color: #eef1f4; font-size: 9.5pt; font-weight: bold; }
-.mus-approve-cmd { color: #eef1f4; font-family: monospace; font-size: 9pt; }
+.mus-approve-title { font-size: 10.5pt; font-weight: bold; }
+.mus-approve-body { spacing: 6px; }
+.mus-approve-why { font-size: 9.5pt; color: #f1bcc0; }
+.mus-approve-cmd { font-family: monospace; font-size: 9pt; background-color: #2b323a; border-radius: 8px; padding: 8px 10px; }
+.mus-approve-hint { color: rgba(238, 241, 244, 0.65); font-size: 8.5pt; }
 .mus-approve-row { spacing: 8px; }
+.mus-mail-row { spacing: 8px; font-size: 9.5pt; }
+.mus-mail-name { color: rgba(238, 241, 244, 0.65); min-width: 48px; }
+.mus-mail-text { font-size: 10pt; background-color: #2b323a; border-radius: 8px; padding: 8px 10px; }
 
 .mus-btn { border-radius: 12px; padding: 5px 16px; font-weight: bold; }
 .mus-btn:focus { box-shadow: 0 0 0 2px #eef1f4; }
@@ -65,5 +123,20 @@
 .mus-deny { color: #eef1f4; border: 1px solid #626e7c; }
 .mus-deny:hover { background-color: #4b545f; }
 
-.mus-close { width: 24px; height: 24px; border-radius: 12px; color: rgba(238, 241, 244, 0.7); font-size: 13pt; }
-.mus-close:hover, .mus-close:focus { background-color: rgba(31, 37, 43, 0.25); color: #eef1f4; }
+.mus-small { background-color: #4e5864; color: #eef1f4; padding: 3px 12px; font-size: 9pt; border-radius: 9px; }
+.mus-small:hover { background-color: #3a434e; }
+.mus-small:focus { box-shadow: 0 0 0 2px #20262b; }
+.mus-small:insensitive { background-color: #99a5b3; }
+.mus-stop { background-color: #4e5864; color: #eef1f4; padding: 3px 12px; font-size: 9pt; }
+.mus-stop:hover { background-color: #3a434e; }
+
+.mus-icon { width: 24px; height: 24px; border-radius: 12px; color: rgba(238, 241, 244, 0.6); }
+.mus-icon StIcon { icon-size: 13px; }
+.mus-icon:hover, .mus-icon:focus { background-color: rgba(31, 37, 43, 0.25); color: #eef1f4; }
+
+.mus-choices { spacing: 6px; }
+.mus-choice { background-color: #d5dae0; color: #1f252b; padding: 7px 10px; }
+.mus-choice:hover { background-color: #c3cad2; }
+.mus-choice:focus { box-shadow: 0 0 0 2px #20262b; }
+.mus-chosen { background-color: #e8a3a8; color: #1f252b; }
+.mus-approve-files { font-weight: bold; }

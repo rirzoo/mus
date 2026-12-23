@@ -1,0 +1,16 @@
+#!/bin/sh
+# Every wrapped command is a link to this file. The slow part, Python, starts only when a file may change.
+me=${0##*/}
+if [ -z "$MUS_SHIMS" ] || ! . "$MUS_SHIMS/inside.sh"; then echo "mus: $me: only for scripts run by Mus" >&2; exit 126; fi
+if ! _mus_inside; then _mus_leave; exec "$me" "$@"; fi
+real() { _mus_strip; exec "$me" "$@"; }
+detach() { _mus_leave; exec setsid -w "$me" "$@"; }  # its own session, so stop and timeout don't close the app
+case $me in
+    sh) exec /bin/sh -C "$@" ;;  # sh ignores BASH_ENV, so it is told here not to replace files
+    gtk-launch|xdg-open) detach "$@" ;;
+    gio) case $1 in trash) ;; open|launch) detach "$@" ;; *) real "$@" ;; esac ;;
+    sed)
+        for a do case $a in --in-place*|-*i*) edits=1 ;; esac; done
+        [ -n "$edits" ] || real "$@" ;;
+esac
+exec "$MUS_PYTHON" -I -S "$MUS_SHIMS/__main__.py" "$me" "$@"
